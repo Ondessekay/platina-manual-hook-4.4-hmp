@@ -1,4 +1,4 @@
-name: Build Kernel Platina 4.4.302 HMP-Bump (LocalEmpty + FirmanBell KSU + Eva GCC)
+name: Build Kernel Platina 4.4 HMP (Stable Clang 13 + GCC 4.9)
 
 on:
   workflow_dispatch:
@@ -8,9 +8,9 @@ on:
         required: true
         default: 'https://github.com/FirmanBell/kernel_xiaomi_platina.git'
       kernel-branch:
-        description: 'Branch kernel HMP'
+        description: 'Branch kernel (hmp-bump / hmp-290 / hmp)'
         required: true
-        default: 'hmp-bump'
+        default: 'hmp-290'
       kernel-config:
         description: 'Defconfig file'
         required: true
@@ -20,9 +20,9 @@ on:
         required: true
         default: 'LocalEmpty'
       aosp-clang:
-        description: 'Versi AOSP Clang (20 / 13)'
+        description: 'Versi AOSP Clang (13 / 20)'
         required: true
-        default: '20'
+        default: '13'
       kernelsu:
         description: 'Opsi KernelSU (ksu / false)'
         required: true
@@ -41,13 +41,20 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex git libncurses5-dev libssl-dev libxml2-utils lzop python3 wget zip unzip zstd
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libncurses5-dev libssl-dev libxml2-utils lzop python3 wget zip unzip
 
-      - name: Clone Kernel Source
+      - name: Clone Kernel Source & Detect Version
         run: |
           git clone --depth=1 -b "${{ inputs.kernel-branch }}" "${{ inputs.kernel-url }}" kernel-dir
+          cd kernel-dir
+          VERSION=$(grep -E '^VERSION =' Makefile | awk '{print $3}')
+          PATCHLEVEL=$(grep -E '^PATCHLEVEL =' Makefile | awk '{print $3}')
+          SUBLEVEL=$(grep -E '^SUBLEVEL =' Makefile | awk '{print $3}')
+          KERNEL_VER="${VERSION}.${PATCHLEVEL}.${SUBLEVEL}"
+          echo "Detected Kernel Version: $KERNEL_VER"
+          echo "KERNEL_VER=$KERNEL_VER" >> $GITHUB_ENV
 
-      - name: Setup Toolchains (AOSP Clang + Eva GCC)
+      - name: Setup Toolchains (AOSP Clang 13 + GCC 4.9)
         run: |
           mkdir -p toolchain/gcc-64 toolchain/gcc-32
           if [ "${{ inputs.aosp-clang }}" == "20" ]; then
@@ -59,18 +66,8 @@ jobs:
             git clone --depth=1 -b lineage-20.0 https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b toolchain/clang
           fi
 
-          ARM64_URL=$(curl -s "https://api.github.com/repos/mvaisakh/gcc-build/releases/latest" | python3 -c "import sys, json; assets = json.load(sys.stdin).get('assets', []); print(next((a['browser_download_url'] for a in assets if 'eva-gcc-arm64' in a['name']), ''))")
-          ARM32_URL=$(curl -s "https://api.github.com/repos/mvaisakh/gcc-build/releases/latest" | python3 -c "import sys, json; assets = json.load(sys.stdin).get('assets', []); print(next((a['browser_download_url'] for a in assets if 'eva-gcc-arm-' in a['name']), ''))")
-
-          echo "Downloading Eva GCC ARM64: $ARM64_URL"
-          curl -fL --retry 5 --retry-delay 5 -o eva-arm64.tar "$ARM64_URL"
-          tar -xf eva-arm64.tar -C toolchain/gcc-64 --strip-components=1
-          rm -f eva-arm64.tar
-
-          echo "Downloading Eva GCC ARM32: $ARM32_URL"
-          curl -fL --retry 5 --retry-delay 5 -o eva-arm32.tar "$ARM32_URL"
-          tar -xf eva-arm32.tar -C toolchain/gcc-32 --strip-components=1
-          rm -f eva-arm32.tar
+          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 toolchain/gcc-64
+          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 toolchain/gcc-32
 
       - name: Setup KernelSU & Compatibility Fixes
         run: |
@@ -87,23 +84,9 @@ jobs:
           find . -name "Makefile*" -exec sed -i 's/-Werror=declaration-after-statement//g; s/-Wdeclaration-after-statement//g' {} +
 
           python3 - << 'EOF'
-          import os, re
+          import os
 
-          # 1. Fix vdsomunge.c untuk Eva GCC (binutils modern)
-          vdso_munge = "arch/arm/vdso/vdsomunge.c"
-          if os.path.exists(vdso_munge):
-              with open(vdso_munge, "r") as f:
-                  vm = f.read()
-              vm = re.sub(
-                  r'if\s*\([^;{}]*?ET_DYN[^;{}]*?\)\s*(?:\{[^}]*?Not a shared object[^}]*?\}|[^;]*?Not a shared object[^;]*?;)',
-                  '/* ET_DYN check bypassed for modern binutils */',
-                  vm,
-                  flags=re.DOTALL
-              )
-              with open(vdso_munge, "w") as f:
-                  f.write(vm)
-
-          # 2. Patch kallsyms_common.h jika masih memakai kallsyms_lookup_batched
+          # 1. Patch kallsyms_common.h jika masih memakai kallsyms_lookup_batched
           kc_path = "drivers/kernelsu/downstream/kallsyms_common.h"
           if os.path.exists(kc_path):
               with open(kc_path, "r") as f:
@@ -139,13 +122,13 @@ jobs:
                       with open(kc_path, "w") as f:
                           f.write(kc)
 
-          # 3. Kosongkan symbol_resolver.c jika ada
+          # 2. Kosongkan symbol_resolver.c jika ada
           sym_path = "drivers/kernelsu/infra/symbol_resolver.c"
           if os.path.exists(sym_path):
               with open(sym_path, "w") as f:
                   f.write("/* handled in downstream/kallsyms_common.h */\n")
 
-          # 4. Backport path_umount() di fs/namespace.c hanya jika belum ada di branch hmp-bump
+          # 3. Backport path_umount() di fs/namespace.c hanya jika belum ada
           ns_path = "fs/namespace.c"
           if os.path.exists(ns_path):
               with open(ns_path, "r") as f:
@@ -183,6 +166,19 @@ jobs:
                   )
                   with open(ns_path, "w") as f:
                       f.write(content + backport)
+
+          # 4. Patch CFQ I/O scheduler untuk HMP hanya jika task_is_booster masih ada
+          cfq_path = "block/cfq-iosched.c"
+          if os.path.exists(cfq_path):
+              with open(cfq_path, "r") as f:
+                  cfq = f.read()
+              if "task_is_booster(current)" in cfq and "CONFIG_SCHED_WALT" not in cfq:
+                  cfq = cfq.replace(
+                      "if (task_is_booster(current))",
+                      "#ifdef CONFIG_SCHED_WALT\n\tif (task_is_booster(current))\n#else\n\tif (0)\n#endif"
+                  )
+                  with open(cfq_path, "w") as f:
+                      f.write(cfq)
           EOF
 
       - name: Configure Defconfig & Kernel Name
@@ -197,7 +193,7 @@ jobs:
             sed -i 's/^CONFIG_KSU=y/# CONFIG_KSU is not set/g' "$DEFCONFIG"
           fi
 
-      - name: Compile Kernel (AOSP Clang + Eva GCC)
+      - name: Compile Kernel (AOSP Clang 13 + GCC 4.9)
         run: |
           export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$GITHUB_WORKSPACE/toolchain/gcc-64/bin:$GITHUB_WORKSPACE/toolchain/gcc-32/bin:$PATH"
           export ARCH=arm64
@@ -207,7 +203,7 @@ jobs:
 
           cd kernel-dir
           make -j$(nproc --all) O=../out ARCH=arm64 "${{ inputs.kernel-config }}"
-          make -j$(nproc --all) O=../out ARCH=arm64 CC="clang -Wno-declaration-after-statement" CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-elf- CROSS_COMPILE_ARM32=arm-eabi- all
+          make -j$(nproc --all) O=../out ARCH=arm64 CC="clang -Wno-declaration-after-statement" CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-androideabi- all
 
       - name: Package AnyKernel3
         run: |
@@ -225,10 +221,10 @@ jobs:
 
           cd AnyKernel3
           if [ -f anykernel.sh ]; then
-            sed -i "s/kernel.string=.*/kernel.string=${{ inputs.kernel-name }} - Kernel for Platina/" anykernel.sh
+            sed -i "s/kernel.string=.*/kernel.string=${{ inputs.kernel-name }} (${{ env.KERNEL_VER }}) - Kernel for Platina/" anykernel.sh
           fi
 
-          ZIP_NAME="${{ inputs.kernel-name }}-platina-4.4.302-HMP-KSU-EvaGCC-$(date +%Y%m%d-%H%M).zip"
+          ZIP_NAME="${{ inputs.kernel-name }}-platina-${{ env.KERNEL_VER }}-${{ inputs.kernel-branch }}-KSU-Clang13-$(date +%Y%m%d-%H%M).zip"
           zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
 
