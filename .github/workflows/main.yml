@@ -90,13 +90,21 @@ jobs:
 
           find . -name "Makefile*" -exec sed -i 's/-Werror=declaration-after-statement//g; s/-Wdeclaration-after-statement//g' {} +
 
-          # Fix vdsomunge: Eva GCC (binutils terbaru) membuat ET_EXEC alih-alih ET_DYN untuk vdso32.so.raw
-          if [ -f arch/arm/vdso/vdsomunge.c ]; then
-            sed -i 's/if (inhdr->e_type != ET_DYN)/if (inhdr->e_type != ET_DYN \&\& inhdr->e_type != ET_EXEC)/g' arch/arm/vdso/vdsomunge.c
-          fi
-
           python3 - << 'EOF'
           import os, re
+
+          # 0. Fix vdsomunge.c (abaikan cek ET_DYN agar kompatibel dengan binutils/Eva GCC terbaru)
+          vdso_munge = "arch/arm/vdso/vdsomunge.c"
+          if os.path.exists(vdso_munge):
+              with open(vdso_munge, "r") as f:
+                  vm = f.read()
+              vm = re.sub(
+                  r'if\s*\(\s*inhdr->e_type\s*!=\s*ET_DYN\s*\)',
+                  'if (inhdr->e_type != ET_DYN && inhdr->e_type != ET_EXEC)',
+                  vm
+              )
+              with open(vdso_munge, "w") as f:
+                  f.write(vm)
 
           # 1. Patch kallsyms_common.h
           kc_path = "drivers/kernelsu/downstream/kallsyms_common.h"
