@@ -53,15 +53,15 @@ jobs:
 
       - name: Setup Toolchains (AOSP Clang 13 + GCC 4.9)
         run: |
-          mkdir -p toolchain/clang toolchain/gcc-64 toolchain/gcc-32
+          mkdir -p toolchain/gcc-64 toolchain/gcc-32
           if [ "${{ inputs.aosp-clang }}" == "20" ]; then
-            CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r547379.tar.gz"
+            mkdir -p toolchain/clang
+            curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o aosp-clang.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r547379.tar.gz"
+            tar -xzf aosp-clang.tar.gz -C toolchain/clang
+            rm -f aosp-clang.tar.gz
           else
-            CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/llvm-r416183/clang-r416183.tar.gz"
+            git clone --depth=1 -b lineage-20.0 https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b toolchain/clang
           fi
-          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o aosp-clang.tar.gz "$CLANG_URL"
-          tar -xzf aosp-clang.tar.gz -C toolchain/clang
-          rm -f aosp-clang.tar.gz
 
           git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 toolchain/gcc-64
           git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 toolchain/gcc-32
