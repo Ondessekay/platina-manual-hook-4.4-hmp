@@ -1,4 +1,4 @@
-name: Build Kernel Platina 4.4 HMP (LocalEmpty + FirmanBell KSU + Eva GCC)
+name: Build Kernel Platina 4.4.302 HMP-Bump (LocalEmpty + FirmanBell KSU + Eva GCC)
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ on:
       kernel-branch:
         description: 'Branch kernel HMP'
         required: true
-        default: 'hmp'
+        default: 'hmp-bump'
       kernel-config:
         description: 'Defconfig file'
         required: true
@@ -27,10 +27,6 @@ on:
         description: 'Opsi KernelSU (ksu / false)'
         required: true
         default: 'ksu'
-      disable-lto:
-        description: 'Nonaktifkan LTO (true/false)'
-        required: true
-        default: 'true'
 
 jobs:
   build-kernel:
@@ -76,7 +72,7 @@ jobs:
           tar -xf eva-arm32.tar -C toolchain/gcc-32 --strip-components=1
           rm -f eva-arm32.tar
 
-      - name: Setup KernelSU & Patch Kernel 4.4
+      - name: Setup KernelSU & Compatibility Fixes
         run: |
           cd kernel-dir
           rm -rf KernelSU drivers/kernelsu
@@ -93,20 +89,21 @@ jobs:
           python3 - << 'EOF'
           import os, re
 
-          # 0. Fix vdsomunge.c (abaikan cek ET_DYN agar kompatibel dengan binutils/Eva GCC terbaru)
+          # 1. Fix vdsomunge.c untuk Eva GCC (binutils modern)
           vdso_munge = "arch/arm/vdso/vdsomunge.c"
           if os.path.exists(vdso_munge):
               with open(vdso_munge, "r") as f:
                   vm = f.read()
               vm = re.sub(
-                  r'if\s*\(\s*inhdr->e_type\s*!=\s*ET_DYN\s*\)',
-                  'if (inhdr->e_type != ET_DYN && inhdr->e_type != ET_EXEC)',
-                  vm
+                  r'if\s*\([^;{}]*?ET_DYN[^;{}]*?\)\s*(?:\{[^}]*?Not a shared object[^}]*?\}|[^;]*?Not a shared object[^;]*?;)',
+                  '/* ET_DYN check bypassed for modern binutils */',
+                  vm,
+                  flags=re.DOTALL
               )
               with open(vdso_munge, "w") as f:
                   f.write(vm)
 
-          # 1. Patch kallsyms_common.h
+          # 2. Patch kallsyms_common.h jika masih memakai kallsyms_lookup_batched
           kc_path = "drivers/kernelsu/downstream/kallsyms_common.h"
           if os.path.exists(kc_path):
               with open(kc_path, "r") as f:
@@ -142,19 +139,13 @@ jobs:
                       with open(kc_path, "w") as f:
                           f.write(kc)
 
-          # 2. Kosongkan symbol_resolver.c
+          # 3. Kosongkan symbol_resolver.c jika ada
           sym_path = "drivers/kernelsu/infra/symbol_resolver.c"
           if os.path.exists(sym_path):
               with open(sym_path, "w") as f:
                   f.write("/* handled in downstream/kallsyms_common.h */\n")
 
-          # 3. Stub syscall_table_hook.c
-          sys_path = "drivers/kernelsu/hook/syscall_table_hook.c"
-          if os.path.exists(sys_path):
-              with open(sys_path, "w") as f:
-                  f.write("void ksu_syscall_table_hook_init(void) {}\nvoid ksu_syscall_table_hook_exit(void) {}\n")
-
-          # 4. Backport path_umount() di fs/namespace.c
+          # 4. Backport path_umount() di fs/namespace.c hanya jika belum ada di branch hmp-bump
           ns_path = "fs/namespace.c"
           if os.path.exists(ns_path):
               with open(ns_path, "r") as f:
@@ -192,55 +183,6 @@ jobs:
                   )
                   with open(ns_path, "w") as f:
                       f.write(content + backport)
-
-          # 5. Patch CFQ I/O scheduler untuk HMP
-          cfq_path = "block/cfq-iosched.c"
-          if os.path.exists(cfq_path):
-              with open(cfq_path, "r") as f:
-                  cfq = f.read()
-              cfq = cfq.replace(
-                  "if (task_is_booster(current))",
-                  "#ifdef CONFIG_SCHED_WALT\n\tif (task_is_booster(current))\n#else\n\tif (0)\n#endif"
-              )
-              with open(cfq_path, "w") as f:
-                  f.write(cfq)
-
-          # 6. Inject manual hooks inti (execve, faccessat, stat)
-          def inject_hook(filepath, marker, decl, target_pattern, replacement):
-              if not os.path.exists(filepath):
-                  return
-              with open(filepath, "r") as f:
-                  src = f.read()
-              if marker in src:
-                  return
-              new_src, count = re.subn(target_pattern, decl + "\n" + replacement, src, count=1, flags=re.MULTILINE)
-              if count > 0:
-                  with open(filepath, "w") as f:
-                      f.write(new_src)
-
-          inject_hook(
-              "fs/exec.c",
-              "ksu_handle_execveat",
-              "#ifdef CONFIG_KSU\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n#endif",
-              r"(static int do_execveat_common\s*\([^)]*\)\s*\{)",
-              r"\1\n#ifdef CONFIG_KSU\n\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n#endif"
-          )
-
-          inject_hook(
-              "fs/open.c",
-              "ksu_handle_faccessat",
-              "#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif",
-              r"(SYSCALL_DEFINE3\s*\(\s*faccessat\s*,[^)]*\)\s*\{)",
-              r"\1\n#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif"
-          )
-
-          inject_hook(
-              "fs/stat.c",
-              "ksu_handle_stat",
-              "#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif",
-              r"(int vfs_fstatat\s*\([^)]*\)\s*\{)",
-              r"\1\n#ifdef CONFIG_KSU\n\tksu_handle_stat(&dfd, &filename, &flag);\n#endif"
-          )
           EOF
 
       - name: Configure Defconfig & Kernel Name
@@ -250,16 +192,9 @@ jobs:
           sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-${{ inputs.kernel-name }}"/' "$DEFCONFIG" || echo 'CONFIG_LOCALVERSION="-${{ inputs.kernel-name }}"' >> "$DEFCONFIG"
 
           if [ "${{ inputs.kernelsu }}" == "ksu" ]; then
-            echo "CONFIG_KSU=y" >> "$DEFCONFIG"
-            echo "CONFIG_KSU_MANUAL_HOOK=y" >> "$DEFCONFIG"
-            echo "# CONFIG_KSU_WITH_KPROBES is not set" >> "$DEFCONFIG"
-            echo "# CONFIG_KSU_KPROBES_HOOK is not set" >> "$DEFCONFIG"
-            echo "# CONFIG_KSU_SYSCALL_TABLE_HOOK is not set" >> "$DEFCONFIG"
-          fi
-
-          if [ "${{ inputs.disable-lto }}" == "true" ]; then
-            sed -i 's/CONFIG_LTO_CLANG=y/# CONFIG_LTO_CLANG is not set/g' "$DEFCONFIG"
-            sed -i 's/CONFIG_LTO=y/# CONFIG_LTO is not set/g' "$DEFCONFIG"
+            grep -q "^CONFIG_KSU=" "$DEFCONFIG" || echo "CONFIG_KSU=y" >> "$DEFCONFIG"
+          else
+            sed -i 's/^CONFIG_KSU=y/# CONFIG_KSU is not set/g' "$DEFCONFIG"
           fi
 
       - name: Compile Kernel (AOSP Clang + Eva GCC)
@@ -293,7 +228,7 @@ jobs:
             sed -i "s/kernel.string=.*/kernel.string=${{ inputs.kernel-name }} - Kernel for Platina/" anykernel.sh
           fi
 
-          ZIP_NAME="${{ inputs.kernel-name }}-platina-HMP-FirmanBellKSU-EvaGCC-$(date +%Y%m%d-%H%M).zip"
+          ZIP_NAME="${{ inputs.kernel-name }}-platina-4.4.302-HMP-KSU-EvaGCC-$(date +%Y%m%d-%H%M).zip"
           zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
 
