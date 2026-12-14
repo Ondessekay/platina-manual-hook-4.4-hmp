@@ -63,7 +63,6 @@ jobs:
             git clone --depth=1 -b lineage-20.0 https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b toolchain/clang
           fi
 
-          # Ambil URL rilis terbaru Eva GCC menggunakan Python (tanpa regex escape di jq)
           ARM64_URL=$(curl -s "https://api.github.com/repos/mvaisakh/gcc-build/releases/latest" | python3 -c "import sys, json; assets = json.load(sys.stdin).get('assets', []); print(next((a['browser_download_url'] for a in assets if 'eva-gcc-arm64' in a['name']), ''))")
           ARM32_URL=$(curl -s "https://api.github.com/repos/mvaisakh/gcc-build/releases/latest" | python3 -c "import sys, json; assets = json.load(sys.stdin).get('assets', []); print(next((a['browser_download_url'] for a in assets if 'eva-gcc-arm-' in a['name']), ''))")
 
@@ -90,6 +89,11 @@ jobs:
           fi
 
           find . -name "Makefile*" -exec sed -i 's/-Werror=declaration-after-statement//g; s/-Wdeclaration-after-statement//g' {} +
+
+          # Fix vdsomunge: Eva GCC (binutils terbaru) membuat ET_EXEC alih-alih ET_DYN untuk vdso32.so.raw
+          if [ -f arch/arm/vdso/vdsomunge.c ]; then
+            sed -i 's/if (inhdr->e_type != ET_DYN)/if (inhdr->e_type != ET_DYN \&\& inhdr->e_type != ET_EXEC)/g' arch/arm/vdso/vdsomunge.c
+          fi
 
           python3 - << 'EOF'
           import os, re
