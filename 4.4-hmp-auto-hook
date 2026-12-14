@@ -1,0 +1,143 @@
+name: Build Kernel Platina 4.4 HMP (LocalEmpty + FirmanBell KSU)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel-url:
+        description: 'Repository URL kernel'
+        required: true
+        default: 'https://github.com/FirmanBell/kernel_xiaomi_platina.git'
+      kernel-branch:
+        description: 'Branch kernel HMP'
+        required: true
+        default: 'hmp'
+      kernel-config:
+        description: 'Defconfig file'
+        required: true
+        default: 'platina_defconfig'
+      kernel-name:
+        description: 'Nama custom kernel (LOCALVERSION)'
+        required: true
+        default: 'LocalEmpty'
+      aosp-clang:
+        description: 'Versi AOSP Clang'
+        required: true
+        default: '20'
+      kernelsu:
+        description: 'Opsi KernelSU (ksu / false)'
+        required: true
+        default: 'ksu'
+      disable-lto:
+        description: 'Nonaktifkan LTO (true/false)'
+        required: true
+        default: 'true'
+
+jobs:
+  build-kernel:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libncurses5-dev libssl-dev libxml2-utils lzop python3 wget zip unzip aria2
+
+      - name: Clone Kernel Source
+        run: |
+          git clone --depth=1 -b "${{ inputs.kernel-branch }}" "${{ inputs.kernel-url }}" kernel-dir
+
+      - name: Setup Toolchains (Clang 20 + GCC 4.9)
+        run: |
+          mkdir -p toolchain/clang toolchain/gcc-64 toolchain/gcc-32
+          if [ "${{ inputs.aosp-clang }}" == "20" ]; then
+            aria2c -x 16 -s 16 -o aosp-clang.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r547379.tar.gz"
+          elif [ "${{ inputs.aosp-clang }}" == "13" ]; then
+            aria2c -x 16 -s 16 -o aosp-clang.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/llvm-r450784d/clang-r450784d.tar.gz"
+          else
+            aria2c -x 16 -s 16 -o aosp-clang.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/llvm-r416183/clang-r416183.tar.gz"
+          fi
+          tar -xzf aosp-clang.tar.gz -C toolchain/clang
+          rm -f aosp-clang.tar.gz
+
+          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 toolchain/gcc-64
+          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 toolchain/gcc-32
+
+      - name: Setup KernelSU & Auto Manual Hook
+        run: |
+          cd kernel-dir
+          rm -rf KernelSU drivers/kernelsu
+          if [ "${{ inputs.kernelsu }}" == "ksu" ]; then
+            curl -LSs "https://raw.githubusercontent.com/FirmanBell/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
+          fi
+
+          if [ -f include/linux/bpf.h ] && ! grep -q "linux/err.h" include/linux/bpf.h; then
+            sed -i '1i #include <linux/err.h>' include/linux/bpf.h
+          fi
+
+          echo "aW1wb3J0IG9zLCByZQoKIyAxLiBQYXRjaCBrYWxsc3ltc19jb21tb24uaAprY19wYXRoID0gImRyaXZlcnMva2VybmVsc3UvZG93bnN0cmVhbS9rYWxsc3ltc19jb21tb24uaCIKaWYgb3MucGF0aC5leGlzdHMoa2NfcGF0aCk6CiAgICB3aXRoIG9wZW4oa2NfcGF0aCwgInIiKSBhcyBmOgogICAgICAgIGtjID0gZi5yZWFkKCkKICAgIGlkeCA9IGtjLmZpbmQoInN0YXRpYyBpbnQga2FsbHN5bXNfbG9va3VwX2JhdGNoZWQoIikKICAgIGlmIGlkeCAhPSAtMToKICAgICAgICBicmFjZV9zdGFydCA9IGtjLmZpbmQoInsiLCBpZHgpCiAgICAgICAgaWYgYnJhY2Vfc3RhcnQgIT0gLTE6CiAgICAgICAgICAgIGRlcHRoID0gMAogICAgICAgICAgICBlbmRfaWR4ID0gYnJhY2Vfc3RhcnQKICAgICAgICAgICAgZm9yIGkgaW4gcmFuZ2UoYnJhY2Vfc3RhcnQsIGxlbihrYykpOgogICAgICAgICAgICAgICAgaWYga2NbaV0gPT0gInsiOgogICAgICAgICAgICAgICAgICAgIGRlcHRoICs9IDEKICAgICAgICAgICAgICAgIGVsaWYga2NbaV0gPT0gIn0iOgogICAgICAgICAgICAgICAgICAgIGRlcHRoIC09IDEKICAgICAgICAgICAgICAgICAgICBpZiBkZXB0aCA9PSAwOgogICAgICAgICAgICAgICAgICAgICAgICBlbmRfaWR4ID0gaSArIDEKICAgICAgICAgICAgICAgICAgICAgICAgYnJlYWsKICAgICAgICAgICAgbmV3X2Z1bmMgPSAoCiAgICAgICAgICAgICAgICAic3RhdGljIGludCBrYWxsc3ltc19sb29rdXBfYmF0Y2hlZChjb25zdCBjaGFyICpjb25zdCAqbmFtZXMsIHVuc2lnbmVkIGxvbmcgKmFkZHJzLCB1MzIgY291bnQpXG4iCiAgICAgICAgICAgICAgICAie1xuIgogICAgICAgICAgICAgICAgIiAgICB1MzIgaTtcbiIKICAgICAgICAgICAgICAgICIgICAgZm9yIChpID0gMDsgaSA8IGNvdW50OyBpKyspIHtcbiIKICAgICAgICAgICAgICAgICIgICAgICAgIGlmIChuYW1lc1tpXSlcbiIKICAgICAgICAgICAgICAgICIgICAgICAgICAgICBhZGRyc1tpXSA9IGthbGxzeW1zX2xvb2t1cF9uYW1lKG5hbWVzW2ldKTtcbiIKICAgICAgICAgICAgICAgICIgICAgICAgIGVsc2VcbiIKICAgICAgICAgICAgICAgICIgICAgICAgICAgICBhZGRyc1tpXSA9IDA7XG4iCiAgICAgICAgICAgICAgICAiICAgIH1cbiIKICAgICAgICAgICAgICAgICIgICAgcmV0dXJuIDA7XG4iCiAgICAgICAgICAgICAgICAifVxuIgogICAgICAgICAgICApCiAgICAgICAgICAgIGtjID0gIiNpbmNsdWRlIDxsaW51eC9rYWxsc3ltcy5oPlxuIiArIGtjWzppZHhdICsgbmV3X2Z1bmMgKyBrY1tlbmRfaWR4Ol0KICAgICAgICAgICAgd2l0aCBvcGVuKGtjX3BhdGgsICJ3IikgYXMgZjoKICAgICAgICAgICAgICAgIGYud3JpdGUoa2MpCgojIDIuIEtvc29uZ2thbiBzeW1ib2xfcmVzb2x2ZXIuYwpzeW1fcGF0aCA9ICJkcml2ZXJzL2tlcm5lbHN1L2luZnJhL3N5bWJvbF9yZXNvbHZlci5jIgppZiBvcy5wYXRoLmV4aXN0cyhzeW1fcGF0aCk6CiAgICB3aXRoIG9wZW4oc3ltX3BhdGgsICJ3IikgYXMgZjoKICAgICAgICBmLndyaXRlKCIvKiBoYW5kbGVkIGluIGRvd25zdHJlYW0va2FsbHN5bXNfY29tbW9uLmggKi9cbiIpCgojIDMuIFN0dWIgc3lzY2FsbF90YWJsZV9ob29rLmMKc3lzX3BhdGggPSAiZHJpdmVycy9rZXJuZWxzdS9ob29rL3N5c2NhbGxfdGFibGVfaG9vay5jIgppZiBvcy5wYXRoLmV4aXN0cyhzeXNfcGF0aCk6CiAgICBzeXNfY29kZSA9ICgKICAgICAgICAidm9pZCBrc3Vfc3lzY2FsbF90YWJsZV9ob29rX2luaXQodm9pZCkge31cbiIKICAgICAgICAidm9pZCBrc3Vfc3lzY2FsbF90YWJsZV9ob29rX2V4aXQodm9pZCkge31cbiIKICAgICkKICAgIHdpdGggb3BlbihzeXNfcGF0aCwgInciKSBhcyBmOgogICAgICAgIGYud3JpdGUoc3lzX2NvZGUpCgojIDQuIEJhY2twb3J0IHBhdGhfdW1vdW50KCkgZGkgZnMvbmFtZXNwYWNlLmMKbnNfcGF0aCA9ICJmcy9uYW1lc3BhY2UuYyIKaWYgb3MucGF0aC5leGlzdHMobnNfcGF0aCk6CiAgICB3aXRoIG9wZW4obnNfcGF0aCwgInIiKSBhcyBmOgogICAgICAgIGNvbnRlbnQgPSBmLnJlYWQoKQogICAgaWYgImludCBwYXRoX3Vtb3VudCgiIG5vdCBpbiBjb250ZW50OgogICAgICAgIGJhY2twb3J0ID0gKAogICAgICAgICAgICAiXG5zdGF0aWMgaW50IGNhbl91bW91bnQoY29uc3Qgc3RydWN0IHBhdGggKnBhdGgsIGludCBmbGFncylcbiIKICAgICAgICAgICAgIntcbiIKICAgICAgICAgICAgIiAgICBzdHJ1Y3QgbW91bnQgKm1udCA9IHJlYWxfbW91bnQocGF0aC0+bW50KTtcbiIKICAgICAgICAgICAgIiAgICBpZiAoZmxhZ3MgJiB+KE1OVF9GT1JDRSB8IE1OVF9ERVRBQ0ggfCBNTlRfRVhQSVJFIHwgVU1PVU5UX05PRk9MTE9XKSlcbiIKICAgICAgICAgICAgIiAgICAgICAgcmV0dXJuIC1FSU5WQUw7XG4iCiAgICAgICAgICAgICIgICAgaWYgKCFtYXlfbW91bnQoKSlcbiIKICAgICAgICAgICAgIiAgICAgICAgcmV0dXJuIC1FUEVSTTtcbiIKICAgICAgICAgICAgIiAgICBpZiAocGF0aC0+ZGVudHJ5ICE9IHBhdGgtPm1udC0+bW50X3Jvb3QpXG4iCiAgICAgICAgICAgICIgICAgICAgIHJldHVybiAtRUlOVkFMO1xuIgogICAgICAgICAgICAiICAgIGlmICghY2hlY2tfbW50KG1udCkpXG4iCiAgICAgICAgICAgICIgICAgICAgIHJldHVybiAtRUlOVkFMO1xuIgogICAgICAgICAgICAiICAgIGlmIChtbnQtPm1udC5tbnRfZmxhZ3MgJiBNTlRfTE9DS0VEKVxuIgogICAgICAgICAgICAiICAgICAgICByZXR1cm4gLUVJTlZBTDtcbiIKICAgICAgICAgICAgIiAgICBpZiAoZmxhZ3MgJiBNTlRfRk9SQ0UgJiYgIWNhcGFibGUoQ0FQX1NZU19BRE1JTikpXG4iCiAgICAgICAgICAgICIgICAgICAgIHJldHVybiAtRVBFUk07XG4iCiAgICAgICAgICAgICIgICAgcmV0dXJuIDA7XG4iCiAgICAgICAgICAgICJ9XG5cbiIKICAgICAgICAgICAgImludCBwYXRoX3Vtb3VudChzdHJ1Y3QgcGF0aCAqcGF0aCwgaW50IGZsYWdzKVxuIgogICAgICAgICAgICAie1xuIgogICAgICAgICAgICAiICAgIHN0cnVjdCBtb3VudCAqbW50ID0gcmVhbF9tb3VudChwYXRoLT5tbnQpO1xuIgogICAgICAgICAgICAiICAgIGludCByZXQ7XG4iCiAgICAgICAgICAgICIgICAgcmV0ID0gY2FuX3Vtb3VudChwYXRoLCBmbGFncyk7XG4iCiAgICAgICAgICAgICIgICAgaWYgKCFyZXQpXG4iCiAgICAgICAgICAgICIgICAgICAgIHJldCA9IGRvX3Vtb3VudChtbnQsIGZsYWdzKTtcbiIKICAgICAgICAgICAgIiAgICBkcHV0KHBhdGgtPmRlbnRyeSk7XG4iCiAgICAgICAgICAgICIgICAgbW50cHV0X25vX2V4cGlyZShtbnQpO1xuIgogICAgICAgICAgICAiICAgIHJldHVybiByZXQ7XG4iCiAgICAgICAgICAgICJ9XG4iCiAgICAgICAgKQogICAgICAgIHdpdGggb3Blbihuc19wYXRoLCAidyIpIGFzIGY6CiAgICAgICAgICAgIGYud3JpdGUoY29udGVudCArIGJhY2twb3J0KQoKIyA1LiBTdW50aWsgbWFudWFsIGhvb2sgb3RvbWF0aXMgamlrYSBiZWx1bSBhZGEgZGkgYnJhbmNoIEhNUApkZWYgaW5qZWN0X2hvb2soZmlsZXBhdGgsIG1hcmtlciwgZGVjbCwgdGFyZ2V0X3BhdHRlcm4sIHJlcGxhY2VtZW50KToKICAgIGlmIG5vdCBvcy5wYXRoLmV4aXN0cyhmaWxlcGF0aCk6CiAgICAgICAgcmV0dXJuCiAgICB3aXRoIG9wZW4oZmlsZXBhdGgsICJyIikgYXMgZjoKICAgICAgICBzcmMgPSBmLnJlYWQoKQogICAgaWYgbWFya2VyIGluIHNyYzoKICAgICAgICByZXR1cm4KICAgIG5ld19zcmMsIGNvdW50ID0gcmUuc3Vibih0YXJnZXRfcGF0dGVybiwgZGVjbCArICJcbiIgKyByZXBsYWNlbWVudCwgc3JjLCBjb3VudD0xLCBmbGFncz1yZS5NVUxUSUxJTkUpCiAgICBpZiBjb3VudCA+IDA6CiAgICAgICAgd2l0aCBvcGVuKGZpbGVwYXRoLCAidyIpIGFzIGY6CiAgICAgICAgICAgIGYud3JpdGUobmV3X3NyYykKCiMgZnMvZXhlYy5jIC0+IGtzdV9oYW5kbGVfZXhlY3ZlYXQKaW5qZWN0X2hvb2soCiAgICAiZnMvZXhlYy5jIiwKICAgICJrc3VfaGFuZGxlX2V4ZWN2ZWF0IiwKICAgICIjaWZkZWYgQ09ORklHX0tTVVxuZXh0ZXJuIGludCBrc3VfaGFuZGxlX2V4ZWN2ZWF0KGludCAqZmQsIHN0cnVjdCBmaWxlbmFtZSAqKmZpbGVuYW1lX3B0ciwgdm9pZCAqYXJndiwgdm9pZCAqZW52cCwgaW50ICpmbGFncyk7XG4jZW5kaWYiLAogICAgciIoc3RhdGljIGludCBkb19leGVjdmVhdF9jb21tb25ccypcKFteKV0qXClccypceykiLAogICAgciJcMVxuI2lmZGVmIENPTkZJR19LU1Vcblx0a3N1X2hhbmRsZV9leGVjdmVhdCgmZmQsICZmaWxlbmFtZSwgJmFyZ3YsICZlbnZwLCAmZmxhZ3MpO1xuI2VuZGlmIgopCgojIGZzL29wZW4uYyAtPiBrc3VfaGFuZGxlX2ZhY2Nlc3NhdAppbmplY3RfaG9vaygKICAgICJmcy9vcGVuLmMiLAogICAgImtzdV9oYW5kbGVfZmFjY2Vzc2F0IiwKICAgICIjaWZkZWYgQ09ORklHX0tTVVxuZXh0ZXJuIGludCBrc3VfaGFuZGxlX2ZhY2Nlc3NhdChpbnQgKmRmZCwgY29uc3QgY2hhciBfX3VzZXIgKipmaWxlbmFtZV91c2VyLCBpbnQgKm1vZGUsIGludCAqZmxhZ3MpO1xuI2VuZGlmIiwKICAgIHIiKFNZU0NBTExfREVGSU5FM1xzKlwoXHMqZmFjY2Vzc2F0XHMqLFteKV0qXClccypceykiLAogICAgciJcMVxuI2lmZGVmIENPTkZJR19LU1Vcblx0a3N1X2hhbmRsZV9mYWNjZXNzYXQoJmRmZCwgJmZpbGVuYW1lLCAmbW9kZSwgTlVMTCk7XG4jZW5kaWYiCikKCiMgZnMvcmVhZF93cml0ZS5jIC0+IGtzdV9oYW5kbGVfdmZzX3JlYWQKaW5qZWN0X2hvb2soCiAgICAiZnMvcmVhZF93cml0ZS5jIiwKICAgICJrc3VfaGFuZGxlX3Zmc19yZWFkIiwKICAgICIjaWZkZWYgQ09ORklHX0tTVVxuZXh0ZXJuIGludCBrc3VfaGFuZGxlX3Zmc19yZWFkKHN0cnVjdCBmaWxlICoqZmlsZV9wdHIsIGNoYXIgX191c2VyICoqYnVmX3B0ciwgc2l6ZV90ICpjb3VudF9wdHIsIGxvZmZfdCAqKnBvcyk7XG4jZW5kaWYiLAogICAgciIoc3NpemVfdCB2ZnNfcmVhZFxzKlwoW14pXSpcKVxzKlx7KSIsCiAgICByIlwxXG4jaWZkZWYgQ09ORklHX0tTVVxuXHRrc3VfaGFuZGxlX3Zmc19yZWFkKCZmaWxlLCAmYnVmLCAmY291bnQsICZwb3MpO1xuI2VuZGlmIgopCgojIGZzL3N0YXQuYyAtPiBrc3VfaGFuZGxlX3N0YXQKaW5qZWN0X2hvb2soCiAgICAiZnMvc3RhdC5jIiwKICAgICJrc3VfaGFuZGxlX3N0YXQiLAogICAgIiNpZmRlZiBDT05GSUdfS1NVXG5leHRlcm4gaW50IGtzdV9oYW5kbGVfc3RhdChpbnQgKmRmZCwgY29uc3QgY2hhciBfX3VzZXIgKipmaWxlbmFtZV91c2VyLCBpbnQgKmZsYWdzKTtcbiNlbmRpZiIsCiAgICByIihpbnQgdmZzX2ZzdGF0YXRccypcKFteKV0qXClccypceykiLAogICAgciJcMVxuI2lmZGVmIENPTkZJR19LU1Vcblx0a3N1X2hhbmRsZV9zdGF0KCZkZmQsICZmaWxlbmFtZSwgJmZsYWcpO1xuI2VuZGlmIgopCgojIGRyaXZlcnMvaW5wdXQvaW5wdXQuYyAtPiBrc3VfaGFuZGxlX2lucHV0X2hhbmRsZV9ldmVudAppbmplY3RfaG9vaygKICAgICJkcml2ZXJzL2lucHV0L2lucHV0LmMiLAogICAgImtzdV9oYW5kbGVfaW5wdXRfaGFuZGxlX2V2ZW50IiwKICAgICIjaWZkZWYgQ09ORklHX0tTVVxuZXh0ZXJuIGludCBrc3VfaGFuZGxlX2lucHV0X2hhbmRsZV9ldmVudCh1bnNpZ25lZCBpbnQgKnR5cGUsIHVuc2lnbmVkIGludCAqY29kZSwgaW50ICp2YWx1ZSk7XG4jZW5kaWYiLAogICAgciIoc3RhdGljIHZvaWQgaW5wdXRfaGFuZGxlX2V2ZW50XHMqXChbXildKlwpXHMqXHspIiwKICAgIHIiXDFcbiNpZmRlZiBDT05GSUdfS1NVXG5cdGtzdV9oYW5kbGVfaW5wdXRfaGFuZGxlX2V2ZW50KCZ0eXBlLCAmY29kZSwgJnZhbHVlKTtcbiNlbmRpZiIKKQo=" | base64 -d > /tmp/patch_ksu.py
+          python3 /tmp/patch_ksu.py
+
+      - name: Configure Defconfig & Kernel Name
+        run: |
+          cd kernel-dir
+          DEFCONFIG="arch/arm64/configs/${{ inputs.kernel-config }}"
+          sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-${{ inputs.kernel-name }}"/' "$DEFCONFIG" || echo 'CONFIG_LOCALVERSION="-${{ inputs.kernel-name }}"' >> "$DEFCONFIG"
+
+          if [ "${{ inputs.kernelsu }}" == "ksu" ]; then
+            echo "CONFIG_KSU=y" >> "$DEFCONFIG"
+            echo "CONFIG_KSU_MANUAL_HOOK=y" >> "$DEFCONFIG"
+            echo "# CONFIG_KSU_WITH_KPROBES is not set" >> "$DEFCONFIG"
+            echo "# CONFIG_KSU_KPROBES_HOOK is not set" >> "$DEFCONFIG"
+            echo "# CONFIG_KSU_SYSCALL_TABLE_HOOK is not set" >> "$DEFCONFIG"
+          fi
+
+          if [ "${{ inputs.disable-lto }}" == "true" ]; then
+            sed -i 's/CONFIG_LTO_CLANG=y/# CONFIG_LTO_CLANG is not set/g' "$DEFCONFIG"
+            sed -i 's/CONFIG_LTO=y/# CONFIG_LTO is not set/g' "$DEFCONFIG"
+          fi
+
+      - name: Compile Kernel (Clang 20 + GNU ld)
+        run: |
+          export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$GITHUB_WORKSPACE/toolchain/gcc-64/bin:$GITHUB_WORKSPACE/toolchain/gcc-32/bin:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export KBUILD_BUILD_USER="dark"
+          export KBUILD_BUILD_HOST="side"
+
+          cd kernel-dir
+          make -j$(nproc --all) O=../out ARCH=arm64 "${{ inputs.kernel-config }}"
+          make -j$(nproc --all) O=../out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-androideabi- all
+
+      - name: Package AnyKernel3
+        run: |
+          git clone --depth=1 "https://github.com/FirmanBell/AnyKernel3.git" AnyKernel3
+          if [ -f out/arch/arm64/boot/Image.gz-dtb ]; then
+            cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
+          elif [ -f out/arch/arm64/boot/Image.gz ]; then
+            cp out/arch/arm64/boot/Image.gz AnyKernel3/
+          elif [ -f out/arch/arm64/boot/Image ]; then
+            cp out/arch/arm64/boot/Image AnyKernel3/
+          else
+            echo "Kernel Image tidak ditemukan!"
+            exit 1
+          fi
+
+          cd AnyKernel3
+          if [ -f anykernel.sh ]; then
+            sed -i "s/kernel.string=.*/kernel.string=${{ inputs.kernel-name }} - Kernel for Platina/" anykernel.sh
+          fi
+
+          ZIP_NAME="${{ inputs.kernel-name }}-platina-HMP-FirmanBellKSU-$(date +%Y%m%d-%H%M).zip"
+          zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
+          echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: ${{ env.ZIP_NAME }}
