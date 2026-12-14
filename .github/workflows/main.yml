@@ -10,7 +10,7 @@ on:
       kernel-branch:
         description: 'Branch kernel (hmp-bump / hmp-290 / hmp)'
         required: true
-        default: 'hmp-290'
+        default: 'hmp-bump'
       kernel-config:
         description: 'Defconfig file'
         required: true
@@ -192,6 +192,11 @@ jobs:
           else
             sed -i 's/^CONFIG_KSU=y/# CONFIG_KSU is not set/g' "$DEFCONFIG"
           fi
+
+          # Nonaktifkan LTO agar linker ld.bfd tidak mencari plugin LLVMgold.so
+          sed -i 's/CONFIG_LTO_CLANG=y/# CONFIG_LTO_CLANG is not set/g' "$DEFCONFIG"
+          sed -i 's/CONFIG_LTO=y/# CONFIG_LTO is not set/g' "$DEFCONFIG"
+          sed -i 's/CONFIG_THINLTO=y/# CONFIG_THINLTO is not set/g' "$DEFCONFIG"
 
       - name: Compile Kernel (AOSP Clang 13 + GCC 4.9)
         run: |
