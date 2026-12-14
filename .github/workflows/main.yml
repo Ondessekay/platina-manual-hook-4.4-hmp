@@ -101,7 +101,7 @@ jobs:
             sed -i 's/CONFIG_LTO=y/# CONFIG_LTO is not set/g' "$DEFCONFIG"
           fi
 
-      - name: Compile Kernel (Clang + LLVM IAS)
+      - name: Compile Kernel (Clang + Integrated Assembler)
         run: |
           export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$GITHUB_WORKSPACE/toolchain/gcc-64/bin:$GITHUB_WORKSPACE/toolchain/gcc-32/bin:$PATH"
           export ARCH=arm64
@@ -110,8 +110,8 @@ jobs:
           export KBUILD_BUILD_HOST="side"
 
           cd kernel-dir
-          make -j$(nproc --all) O=../out ARCH=arm64 LLVM=1 LLVM_IAS=1 "${{ inputs.kernel-config }}"
-          make -j$(nproc --all) O=../out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-androideabi- all
+          make -j$(nproc --all) O=../out ARCH=arm64 "${{ inputs.kernel-config }}"
+          make -j$(nproc --all) O=../out ARCH=arm64 CC="clang -fintegrated-as" AS=llvm-as AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-androideabi- all
 
       - name: Package AnyKernel3
         run: |
