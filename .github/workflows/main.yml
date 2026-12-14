@@ -85,13 +85,14 @@ jobs:
           find . -name "Makefile*" -exec sed -i 's/-Werror=declaration-after-statement//g; s/-Wdeclaration-after-statement//g' {} +
 
           # Fix bug di branch HMP: task_is_booster() hanya ada saat CONFIG_SCHED_WALT=y (EAS)
-          if [ -f block/cfq-iosched.c ]; then
-            sed -i 's/if (task_is_booster(current))/#ifdef CONFIG_SCHED_WALT
-	if (task_is_booster(current))
-#else
-	if (0)
-#endif/' block/cfq-iosched.c
-          fi
+          python3 -c '
+p = "block/cfq-iosched.c"
+import os
+if os.path.exists(p):
+    s = open(p).read()
+    s = s.replace("if (task_is_booster(current))", "#ifdef CONFIG_SCHED_WALT\n\tif (task_is_booster(current))\n#else\n\tif (0)\n#endif")
+    open(p, "w").write(s)
+'
 
       - name: Configure Defconfig & Kernel Name
         run: |
