@@ -55,10 +55,11 @@ jobs:
         run: |
           mkdir -p toolchain/clang toolchain/gcc-64 toolchain/gcc-32
           if [ "${{ inputs.aosp-clang }}" == "20" ]; then
-            aria2c -x 16 -s 16 -o aosp-clang.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r547379.tar.gz"
+            CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r547379.tar.gz"
           else
-            aria2c -x 16 -s 16 -o aosp-clang.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/llvm-r416183/clang-r416183.tar.gz"
+            CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/llvm-r416183/clang-r416183.tar.gz"
           fi
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o aosp-clang.tar.gz "$CLANG_URL"
           tar -xzf aosp-clang.tar.gz -C toolchain/clang
           rm -f aosp-clang.tar.gz
 
