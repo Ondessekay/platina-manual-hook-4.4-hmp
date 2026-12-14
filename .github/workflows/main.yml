@@ -20,9 +20,9 @@ on:
         required: true
         default: 'LocalEmpty'
       aosp-clang:
-        description: 'Versi AOSP Clang'
+        description: 'Versi AOSP Clang (13 / 20)'
         required: true
-        default: '20'
+        default: '13'
       kernelsu:
         description: 'Opsi KernelSU (ksu / false)'
         required: true
@@ -51,13 +51,11 @@ jobs:
         run: |
           git clone --depth=1 -b "${{ inputs.kernel-branch }}" "${{ inputs.kernel-url }}" kernel-dir
 
-      - name: Setup Toolchains (Clang + GCC 4.9)
+      - name: Setup Toolchains (AOSP Clang 13 + GCC 4.9)
         run: |
           mkdir -p toolchain/clang toolchain/gcc-64 toolchain/gcc-32
           if [ "${{ inputs.aosp-clang }}" == "20" ]; then
             aria2c -x 16 -s 16 -o aosp-clang.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r547379.tar.gz"
-          elif [ "${{ inputs.aosp-clang }}" == "13" ]; then
-            aria2c -x 16 -s 16 -o aosp-clang.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/llvm-r450784d/clang-r450784d.tar.gz"
           else
             aria2c -x 16 -s 16 -o aosp-clang.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/llvm-r416183/clang-r416183.tar.gz"
           fi
@@ -101,7 +99,7 @@ jobs:
             sed -i 's/CONFIG_LTO=y/# CONFIG_LTO is not set/g' "$DEFCONFIG"
           fi
 
-      - name: Compile Kernel (Clang + Integrated Assembler)
+      - name: Compile Kernel (AOSP Clang 13 + GCC 4.9)
         run: |
           export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$GITHUB_WORKSPACE/toolchain/gcc-64/bin:$GITHUB_WORKSPACE/toolchain/gcc-32/bin:$PATH"
           export ARCH=arm64
@@ -111,7 +109,7 @@ jobs:
 
           cd kernel-dir
           make -j$(nproc --all) O=../out ARCH=arm64 "${{ inputs.kernel-config }}"
-          make -j$(nproc --all) O=../out ARCH=arm64 CC="clang -fintegrated-as" AS=llvm-as AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-androideabi- all
+          make -j$(nproc --all) O=../out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-androideabi- all
 
       - name: Package AnyKernel3
         run: |
