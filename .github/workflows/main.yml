@@ -10,7 +10,7 @@ on:
       kernel-branch:
         description: 'Branch kernel (hmp-bump / hmp-290 / hmp)'
         required: true
-        default: 'hmp-290'
+        default: 'hmp-bump'
       kernel-config:
         description: 'Defconfig file'
         required: true
