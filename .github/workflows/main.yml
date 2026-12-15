@@ -83,12 +83,6 @@ jobs:
 
           find . -name "Makefile*" -exec sed -i 's/-Werror=declaration-after-statement//g; s/-Wdeclaration-after-statement//g' {} +
 
-          python3 -c 'import os, re; p="drivers/kernelsu/downstream/kallsyms_common.h"; s=open(p).read() if os.path.exists(p) else ""; idx=s.find("static int kallsyms_lookup_batched("); st=s.find("{",idx) if idx!=-1 else -1; d=0; end=st; [exec("global d,end
-if c=="{": d+=1
-elif c=="}":
- d-=1
- if d==0: end=i+1") for i,c in enumerate(s[st:],st)] if st!=-1 else None' || true
-
           python3 -c 'import os; p="drivers/kernelsu/downstream/kallsyms_common.h"; exec("s=open(p).read(); idx=s.find("static int kallsyms_lookup_batched("); st=s.find("{",idx); d=0; end=st
 for i in range(st,len(s)):
  if s[i]=="{": d+=1
