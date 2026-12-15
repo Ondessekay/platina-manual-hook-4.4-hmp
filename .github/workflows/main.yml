@@ -1,4 +1,4 @@
-name: Build Kernel Platina 4.4 HMP (Manual Hook + OverlayFS Enabled)
+name: Build Kernel Platina 4.4 HMP (Manual KSU + Gaming & Battery Tweaks)
 
 on:
   workflow_dispatch:
@@ -54,7 +54,7 @@ jobs:
           echo "Detected Kernel Version: $KERNEL_VER"
           echo "KERNEL_VER=$KERNEL_VER" >> $GITHUB_ENV
 
-      - name: Setup Toolchains (AOSP Clang 13 + GCC 4.9)
+      - name: Setup Toolchains (AOSP Clang + GCC 4.9)
         run: |
           mkdir -p toolchain/gcc-64 toolchain/gcc-32
           if [ "${{ inputs.aosp-clang }}" == "20" ]; then
@@ -226,7 +226,7 @@ jobs:
           )
           EOF
 
-      - name: Configure Defconfig & Kernel Name
+      - name: Configure Defconfig, KernelSU & Gaming/Battery Tweaks
         run: |
           cd kernel-dir
           DEFCONFIG="arch/arm64/configs/${{ inputs.kernel-config }}"
@@ -243,15 +243,33 @@ jobs:
             sed -i 's/^CONFIG_KSU=y/# CONFIG_KSU is not set/g' "$DEFCONFIG"
           fi
 
-          # Aktifkan dukungan OverlayFS di kernel untuk modul mountify / OverlayFS
+          # OverlayFS untuk modul mountify
           sed -i 's/# CONFIG_OVERLAY_FS is not set/CONFIG_OVERLAY_FS=y/g' "$DEFCONFIG"
           grep -q "^CONFIG_OVERLAY_FS=" "$DEFCONFIG" || echo "CONFIG_OVERLAY_FS=y" >> "$DEFCONFIG"
 
+          # Tweak 1: Gaming & Stabilitas Ping (TCP BBR + FQ_CODEL + CPU Input Boost)
+          sed -i 's/# CONFIG_TCP_CONG_BBR is not set/CONFIG_TCP_CONG_BBR=y/g' "$DEFCONFIG"
+          grep -q "^CONFIG_TCP_CONG_BBR=" "$DEFCONFIG" || echo "CONFIG_TCP_CONG_BBR=y" >> "$DEFCONFIG"
+          sed -i 's/# CONFIG_DEFAULT_BBR is not set/CONFIG_DEFAULT_BBR=y/g' "$DEFCONFIG"
+          grep -q "^CONFIG_DEFAULT_BBR=" "$DEFCONFIG" || echo "CONFIG_DEFAULT_BBR=y" >> "$DEFCONFIG"
+          echo 'CONFIG_DEFAULT_TCP_CONG="bbr"' >> "$DEFCONFIG"
+
+          sed -i 's/# CONFIG_NET_SCH_FQ_CODEL is not set/CONFIG_NET_SCH_FQ_CODEL=y/g' "$DEFCONFIG"
+          grep -q "^CONFIG_NET_SCH_FQ_CODEL=" "$DEFCONFIG" || echo "CONFIG_NET_SCH_FQ_CODEL=y" >> "$DEFCONFIG"
+
+          sed -i 's/# CONFIG_CPU_BOOST is not set/CONFIG_CPU_BOOST=y/g' "$DEFCONFIG"
+          grep -q "^CONFIG_CPU_BOOST=" "$DEFCONFIG" || echo "CONFIG_CPU_BOOST=y" >> "$DEFCONFIG"
+
+          # Tweak 2: Hemat Baterai & Deep Sleep (Boeffla Wakelock Blocker)
+          sed -i 's/# CONFIG_BOEFFLA_WL_BLOCKER is not set/CONFIG_BOEFFLA_WL_BLOCKER=y/g' "$DEFCONFIG"
+          grep -q "^CONFIG_BOEFFLA_WL_BLOCKER=" "$DEFCONFIG" || echo "CONFIG_BOEFFLA_WL_BLOCKER=y" >> "$DEFCONFIG"
+
+          # Nonaktifkan LTO agar kompatibel dengan ld.bfd GCC 4.9
           sed -i 's/CONFIG_LTO_CLANG=y/# CONFIG_LTO_CLANG is not set/g' "$DEFCONFIG"
           sed -i 's/CONFIG_LTO=y/# CONFIG_LTO is not set/g' "$DEFCONFIG"
           sed -i 's/CONFIG_THINLTO=y/# CONFIG_THINLTO is not set/g' "$DEFCONFIG"
 
-      - name: Compile Kernel (AOSP Clang 13 + GCC 4.9)
+      - name: Compile Kernel (AOSP Clang + GCC 4.9)
         run: |
           export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$GITHUB_WORKSPACE/toolchain/gcc-64/bin:$GITHUB_WORKSPACE/toolchain/gcc-32/bin:$PATH"
           export ARCH=arm64
@@ -279,10 +297,10 @@ jobs:
 
           cd AnyKernel3
           if [ -f anykernel.sh ]; then
-            sed -i "s/kernel.string=.*/kernel.string=${{ inputs.kernel-name }} (${{ env.KERNEL_VER }}) - Kernel for Platina/" anykernel.sh
+            sed -i "s/kernel.string=.*/kernel.string=${{ inputs.kernel-name }} (${{ env.KERNEL_VER }}) - Gaming & Battery Edition/" anykernel.sh
           fi
 
-          ZIP_NAME="${{ inputs.kernel-name }}-platina-${{ env.KERNEL_VER }}-${{ inputs.kernel-branch }}-ManualKSU-OverlayFS-Clang13-$(date +%Y%m%d-%H%M).zip"
+          ZIP_NAME="${{ inputs.kernel-name }}-platina-${{ env.KERNEL_VER }}-${{ inputs.kernel-branch }}-KSU-Tweaked-$(date +%Y%m%d-%H%M).zip"
           zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
 
