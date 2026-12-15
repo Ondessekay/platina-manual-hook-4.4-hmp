@@ -1,4 +1,4 @@
-name: Build Kernel Platina 4.4 HMP (Manual Hook + Scope Minimized Fix)
+name: Build Kernel Platina 4.4 HMP (Manual Hook + OverlayFS Enabled)
 
 on:
   workflow_dispatch:
@@ -243,6 +243,10 @@ jobs:
             sed -i 's/^CONFIG_KSU=y/# CONFIG_KSU is not set/g' "$DEFCONFIG"
           fi
 
+          # Aktifkan dukungan OverlayFS di kernel untuk modul mountify / OverlayFS
+          sed -i 's/# CONFIG_OVERLAY_FS is not set/CONFIG_OVERLAY_FS=y/g' "$DEFCONFIG"
+          grep -q "^CONFIG_OVERLAY_FS=" "$DEFCONFIG" || echo "CONFIG_OVERLAY_FS=y" >> "$DEFCONFIG"
+
           sed -i 's/CONFIG_LTO_CLANG=y/# CONFIG_LTO_CLANG is not set/g' "$DEFCONFIG"
           sed -i 's/CONFIG_LTO=y/# CONFIG_LTO is not set/g' "$DEFCONFIG"
           sed -i 's/CONFIG_THINLTO=y/# CONFIG_THINLTO is not set/g' "$DEFCONFIG"
@@ -278,7 +282,7 @@ jobs:
             sed -i "s/kernel.string=.*/kernel.string=${{ inputs.kernel-name }} (${{ env.KERNEL_VER }}) - Kernel for Platina/" anykernel.sh
           fi
 
-          ZIP_NAME="${{ inputs.kernel-name }}-platina-${{ env.KERNEL_VER }}-${{ inputs.kernel-branch }}-ManualKSU-Clang13-$(date +%Y%m%d-%H%M).zip"
+          ZIP_NAME="${{ inputs.kernel-name }}-platina-${{ env.KERNEL_VER }}-${{ inputs.kernel-branch }}-ManualKSU-OverlayFS-Clang13-$(date +%Y%m%d-%H%M).zip"
           zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
 
