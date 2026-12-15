@@ -69,7 +69,7 @@ jobs:
           git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 toolchain/gcc-64
           git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 toolchain/gcc-32
 
-      - name: Setup KernelSU & Manual Hooks (v3 Scope-Minimized)
+      - name: Setup KernelSU & Manual Hooks
         run: |
           cd kernel-dir
           rm -rf KernelSU drivers/kernelsu
@@ -83,213 +83,84 @@ jobs:
 
           find . -name "Makefile*" -exec sed -i 's/-Werror=declaration-after-statement//g; s/-Wdeclaration-after-statement//g' {} +
 
-          cat << 'EOF' > /tmp/patch_kernel.py
-          import os, re
+          python3 -c 'import os, re; p="drivers/kernelsu/downstream/kallsyms_common.h"; s=open(p).read() if os.path.exists(p) else ""; idx=s.find("static int kallsyms_lookup_batched("); st=s.find("{",idx) if idx!=-1 else -1; d=0; end=st; [exec("global d,end
+if c=="{": d+=1
+elif c=="}":
+ d-=1
+ if d==0: end=i+1") for i,c in enumerate(s[st:],st)] if st!=-1 else None' || true
 
-          kc_path = "drivers/kernelsu/downstream/kallsyms_common.h"
-          if os.path.exists(kc_path):
-              with open(kc_path, "r") as f:
-                  kc = f.read()
-              idx = kc.find("static int kallsyms_lookup_batched(")
-              if idx != -1:
-                  brace_start = kc.find("{", idx)
-                  if brace_start != -1:
-                      depth = 0
-                      end_idx = brace_start
-                      for i in range(brace_start, len(kc)):
-                          if kc[i] == "{":
-                              depth += 1
-                          elif kc[i] == "}":
-                              depth -= 1
-                              if depth == 0:
-                                  end_idx = i + 1
-                                  break
-                      new_func = (
-                          "static int kallsyms_lookup_batched(const char *const *names, unsigned long *addrs, u32 count)
-"
-                          "{
-"
-                          "    u32 i;
-"
-                          "    for (i = 0; i < count; i++) {
-"
-                          "        if (names[i])
-"
-                          "            addrs[i] = kallsyms_lookup_name(names[i]);
-"
-                          "        else
-"
-                          "            addrs[i] = 0;
-"
-                          "    }
-"
-                          "    return 0;
-"
-                          "}
-"
-                      )
-                      kc = "#include <linux/kallsyms.h>
-" + kc[:idx] + new_func + kc[end_idx:]
-                      with open(kc_path, "w") as f:
-                          f.write(kc)
+          python3 -c 'import os; p="drivers/kernelsu/downstream/kallsyms_common.h"; exec("s=open(p).read(); idx=s.find("static int kallsyms_lookup_batched("); st=s.find("{",idx); d=0; end=st
+for i in range(st,len(s)):
+ if s[i]=="{": d+=1
+ elif s[i]=="}":
+  d-=1
+  if d==0: end=i+1; break
+nf="static int kallsyms_lookup_batched(const char *const *names, unsigned long *addrs, u32 count)\n{\n u32 i;\n for (i=0;i<count;i++) addrs[i]=names[i]?kallsyms_lookup_name(names[i]):0;\n return 0;\n}\n"
+open(p,"w").write("#include <linux/kallsyms.h>\n"+s[:idx]+nf+s[end:])") if os.path.exists(p) and "static int kallsyms_lookup_batched(" in open(p).read() else None'
 
-          sym_path = "drivers/kernelsu/infra/symbol_resolver.c"
-          if os.path.exists(sym_path):
-              with open(sym_path, "w") as f:
-                  f.write("/* handled in downstream/kallsyms_common.h */
-")
+          python3 -c 'import os; p="drivers/kernelsu/infra/symbol_resolver.c"; open(p,"w").write("/* handled */
+") if os.path.exists(p) else None'
 
-          ns_path = "fs/namespace.c"
-          if os.path.exists(ns_path):
-              with open(ns_path, "r") as f:
-                  content = f.read()
-              if "int path_umount(" not in content:
-                  backport = (
-                      "
+          python3 -c 'import os; p="fs/namespace.c"; bp="
 static int can_umount(const struct path *path, int flags)
-"
-                      "{
-"
-                      "    struct mount *mnt = real_mount(path->mnt);
-"
-                      "    if (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))
-"
-                      "        return -EINVAL;
-"
-                      "    if (!may_mount())
-"
-                      "        return -EPERM;
-"
-                      "    if (path->dentry != path->mnt->mnt_root)
-"
-                      "        return -EINVAL;
-"
-                      "    if (!check_mnt(mnt))
-"
-                      "        return -EINVAL;
-"
-                      "    if (mnt->mnt.mnt_flags & MNT_LOCKED)
-"
-                      "        return -EINVAL;
-"
-                      "    if (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))
-"
-                      "        return -EPERM;
-"
-                      "    return 0;
-"
-                      "}
+{
+ struct mount *mnt = real_mount(path->mnt);
+ if (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW)) return -EINVAL;
+ if (!may_mount()) return -EPERM;
+ if (path->dentry != path->mnt->mnt_root) return -EINVAL;
+ if (!check_mnt(mnt)) return -EINVAL;
+ if (mnt->mnt.mnt_flags & MNT_LOCKED) return -EINVAL;
+ if (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN)) return -EPERM;
+ return 0;
+}
+int path_umount(struct path *path, int flags)
+{
+ struct mount *mnt = real_mount(path->mnt);
+ int ret = can_umount(path, flags);
+ if (!ret) ret = do_umount(mnt, flags);
+ dput(path->dentry);
+ mntput_no_expire(mnt);
+ return ret;
+}
+"; open(p,"a").write(bp) if os.path.exists(p) and "int path_umount(" not in open(p).read() else None'
 
-"
-                      "int path_umount(struct path *path, int flags)
-"
-                      "{
-"
-                      "    struct mount *mnt = real_mount(path->mnt);
-"
-                      "    int ret;
-"
-                      "    ret = can_umount(path, flags);
-"
-                      "    if (!ret)
-"
-                      "        ret = do_umount(mnt, flags);
-"
-                      "    dput(path->dentry);
-"
-                      "    mntput_no_expire(mnt);
-"
-                      "    return ret;
-"
-                      "}
-"
-                  )
-                  with open(ns_path, "w") as f:
-                      f.write(content + backport)
-
-          cfq_path = "block/cfq-iosched.c"
-          if os.path.exists(cfq_path):
-              with open(cfq_path, "r") as f:
-                  cfq = f.read()
-              if "task_is_booster(current)" in cfq and "CONFIG_SCHED_WALT" not in cfq:
-                  cfq = cfq.replace(
-                      "if (task_is_booster(current))",
-                      "#ifdef CONFIG_SCHED_WALT
-	if (task_is_booster(current))
+          python3 -c 'import os; p="block/cfq-iosched.c"; s=open(p).read() if os.path.exists(p) else ""; open(p,"w").write(s.replace("if (task_is_booster(current))","#ifdef CONFIG_SCHED_WALT
+ if (task_is_booster(current))
 #else
-	if (0)
-#endif"
-                  )
-                  with open(cfq_path, "w") as f:
-                      f.write(cfq)
+ if (0)
+#endif")) if "task_is_booster(current)" in s and "CONFIG_SCHED_WALT" not in s else None'
 
-          def inject_hook(filepath, marker, decl, target_pattern, replacement):
-              if not os.path.exists(filepath):
-                  return
-              with open(filepath, "r") as f:
-                  src = f.read()
-              if marker in src:
-                  return
-              new_src, count = re.subn(target_pattern, decl + "
-" + replacement, src, count=1, flags=re.MULTILINE)
-              if count > 0:
-                  with open(filepath, "w") as f:
-                      f.write(new_src)
-
-          inject_hook(
-              "fs/exec.c",
-              "ksu_handle_execveat",
-              "#ifdef CONFIG_KSU
+          python3 -c 'import os, re; p="fs/exec.c"; s=open(p).read() if os.path.exists(p) else ""; open(p,"w").write(re.sub(r"(static int do_execveat_common\s*\([^)]*\)\s*\{)", r"#ifdef CONFIG_KSU
 extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);
-#endif",
-              r"(static int do_execveat_common\s*\([^)]*\)\s*\{)",
-              r"
+#endif
+
 #ifdef CONFIG_KSU
-	ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
-#endif"
-          )
+ ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
+#endif", s, count=1)) if s and "ksu_handle_execveat" not in s else None'
 
-          inject_hook(
-              "fs/open.c",
-              "ksu_handle_faccessat",
-              "#ifdef CONFIG_KSU
+          python3 -c 'import os, re; p="fs/open.c"; s=open(p).read() if os.path.exists(p) else ""; open(p,"w").write(re.sub(r"(SYSCALL_DEFINE3\s*\(\s*faccessat\s*,[^)]*\)\s*\{)", r"#ifdef CONFIG_KSU
 extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);
-#endif",
-              r"(SYSCALL_DEFINE3\s*\(\s*faccessat\s*,[^)]*\)\s*\{)",
-              r"
+#endif
+
 #ifdef CONFIG_KSU
-	ksu_handle_faccessat(&dfd, &filename, &mode, NULL);
-#endif"
-          )
+ ksu_handle_faccessat(&dfd, &filename, &mode, NULL);
+#endif", s, count=1)) if s and "ksu_handle_faccessat" not in s else None'
 
-          inject_hook(
-              "fs/stat.c",
-              "ksu_handle_stat",
-              "#ifdef CONFIG_KSU
+          python3 -c 'import os, re; p="fs/stat.c"; s=open(p).read() if os.path.exists(p) else ""; open(p,"w").write(re.sub(r"(int vfs_fstatat\s*\([^)]*\)\s*\{)", r"#ifdef CONFIG_KSU
 extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);
-#endif",
-              r"(int vfs_fstatat\s*\([^)]*\)\s*\{)",
-              r"
+#endif
+
 #ifdef CONFIG_KSU
-	ksu_handle_stat(&dfd, &filename, &flag);
-#endif"
-          )
+ ksu_handle_stat(&dfd, &filename, &flag);
+#endif", s, count=1)) if s and "ksu_handle_stat" not in s else None'
 
-          inject_hook(
-              "kernel/reboot.c",
-              "ksu_handle_sys_reboot",
-              "#ifdef CONFIG_KSU
+          python3 -c 'import os, re; p="kernel/reboot.c"; s=open(p).read() if os.path.exists(p) else ""; open(p,"w").write(re.sub(r"(SYSCALL_DEFINE4\s*\(\s*reboot\s*,[^)]*\)\s*\{)", r"#ifdef CONFIG_KSU
 extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);
-#endif",
-              r"(SYSCALL_DEFINE4\s*\(\s*reboot\s*,[^)]*\)\s*\{)",
-              r"
+#endif
+
 #ifdef CONFIG_KSU
-	ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);
-#endif"
-          )
-          EOF
-          sed -i 's/^          //' /tmp/patch_kernel.py
-          python3 /tmp/patch_kernel.py
+ ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);
+#endif", s, count=1)) if s and "ksu_handle_sys_reboot" not in s else None'
 
       - name: Configure Defconfig, KernelSU & Gaming/Battery Tweaks
         run: |
