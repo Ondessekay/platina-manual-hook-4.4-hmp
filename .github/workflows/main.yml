@@ -83,10 +83,9 @@ jobs:
 
           find . -name "Makefile*" -exec sed -i 's/-Werror=declaration-after-statement//g; s/-Wdeclaration-after-statement//g' {} +
 
-          python3 - << 'EOF'
+          cat << 'EOF' > /tmp/patch_kernel.py
           import os, re
 
-          # 1. Patch kallsyms_common.h jika masih memakai kallsyms_lookup_batched
           kc_path = "drivers/kernelsu/downstream/kallsyms_common.h"
           if os.path.exists(kc_path):
               with open(kc_path, "r") as f:
@@ -134,14 +133,12 @@ jobs:
                       with open(kc_path, "w") as f:
                           f.write(kc)
 
-          # 2. Kosongkan symbol_resolver.c jika ada
           sym_path = "drivers/kernelsu/infra/symbol_resolver.c"
           if os.path.exists(sym_path):
               with open(sym_path, "w") as f:
                   f.write("/* handled in downstream/kallsyms_common.h */
 ")
 
-          # 3. Backport path_umount() di fs/namespace.c hanya jika belum ada
           ns_path = "fs/namespace.c"
           if os.path.exists(ns_path):
               with open(ns_path, "r") as f:
@@ -210,7 +207,6 @@ static int can_umount(const struct path *path, int flags)
                   with open(ns_path, "w") as f:
                       f.write(content + backport)
 
-          # 4. Patch CFQ I/O scheduler untuk HMP hanya jika task_is_booster masih ada
           cfq_path = "block/cfq-iosched.c"
           if os.path.exists(cfq_path):
               with open(cfq_path, "r") as f:
@@ -227,7 +223,6 @@ static int can_umount(const struct path *path, int flags)
                   with open(cfq_path, "w") as f:
                       f.write(cfq)
 
-          # 5. Inject Manual Hooks v3 (Scope-Minimized: execve, faccessat, stat, sys_reboot)
           def inject_hook(filepath, marker, decl, target_pattern, replacement):
               if not os.path.exists(filepath):
                   return
@@ -293,6 +288,8 @@ extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void 
 #endif"
           )
           EOF
+          sed -i 's/^          //' /tmp/patch_kernel.py
+          python3 /tmp/patch_kernel.py
 
       - name: Configure Defconfig, KernelSU & Gaming/Battery Tweaks
         run: |
@@ -311,11 +308,9 @@ extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void 
             sed -i 's/^CONFIG_KSU=y/# CONFIG_KSU is not set/g' "$DEFCONFIG"
           fi
 
-          # OverlayFS untuk modul mountify
           sed -i 's/# CONFIG_OVERLAY_FS is not set/CONFIG_OVERLAY_FS=y/g' "$DEFCONFIG"
           grep -q "^CONFIG_OVERLAY_FS=" "$DEFCONFIG" || echo "CONFIG_OVERLAY_FS=y" >> "$DEFCONFIG"
 
-          # Tweak 1: Gaming & Stabilitas Ping (TCP BBR + FQ + FQ_CODEL + CPU Input Boost)
           sed -i 's/# CONFIG_NET_SCH_FQ is not set/CONFIG_NET_SCH_FQ=y/g' "$DEFCONFIG"
           grep -q "^CONFIG_NET_SCH_FQ=" "$DEFCONFIG" || echo "CONFIG_NET_SCH_FQ=y" >> "$DEFCONFIG"
 
@@ -337,11 +332,9 @@ extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void 
           sed -i 's/# CONFIG_CPU_BOOST is not set/CONFIG_CPU_BOOST=y/g' "$DEFCONFIG"
           grep -q "^CONFIG_CPU_BOOST=" "$DEFCONFIG" || echo "CONFIG_CPU_BOOST=y" >> "$DEFCONFIG"
 
-          # Tweak 2: Hemat Baterai & Deep Sleep (Boeffla Wakelock Blocker)
           sed -i 's/# CONFIG_BOEFFLA_WL_BLOCKER is not set/CONFIG_BOEFFLA_WL_BLOCKER=y/g' "$DEFCONFIG"
           grep -q "^CONFIG_BOEFFLA_WL_BLOCKER=" "$DEFCONFIG" || echo "CONFIG_BOEFFLA_WL_BLOCKER=y" >> "$DEFCONFIG"
 
-          # Nonaktifkan LTO agar kompatibel dengan ld.bfd GCC 4.9
           sed -i 's/CONFIG_LTO_CLANG=y/# CONFIG_LTO_CLANG is not set/g' "$DEFCONFIG"
           sed -i 's/CONFIG_LTO=y/# CONFIG_LTO is not set/g' "$DEFCONFIG"
           sed -i 's/CONFIG_THINLTO=y/# CONFIG_THINLTO is not set/g' "$DEFCONFIG"
