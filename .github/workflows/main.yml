@@ -1,4 +1,4 @@
-name: Build Kernel Platina 4.4 HMP (Stable Clang 13 + GCC 4.9)
+name: Build Kernel Platina 4.4 HMP (Manual Hook + Scope Minimized Fix)
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ on:
         required: true
         default: 'https://github.com/FirmanBell/kernel_xiaomi_platina.git'
       kernel-branch:
-        description: 'Branch kernel (hmp-bump / hmp-290 / hmp)'
+        description: 'Branch kernel (hmp-290 / hmp-bump / hmp)'
         required: true
         default: 'hmp-290'
       kernel-config:
@@ -69,7 +69,7 @@ jobs:
           git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 toolchain/gcc-64
           git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 toolchain/gcc-32
 
-      - name: Setup KernelSU & Compatibility Fixes
+      - name: Setup KernelSU & Manual Hooks (v3 Scope-Minimized)
         run: |
           cd kernel-dir
           rm -rf KernelSU drivers/kernelsu
@@ -84,7 +84,7 @@ jobs:
           find . -name "Makefile*" -exec sed -i 's/-Werror=declaration-after-statement//g; s/-Wdeclaration-after-statement//g' {} +
 
           python3 - << 'EOF'
-          import os
+          import os, re
 
           # 1. Patch kallsyms_common.h jika masih memakai kallsyms_lookup_batched
           kc_path = "drivers/kernelsu/downstream/kallsyms_common.h"
@@ -179,6 +179,51 @@ jobs:
                   )
                   with open(cfq_path, "w") as f:
                       f.write(cfq)
+
+          # 5. Inject Manual Hooks v3 (Scope-Minimized: execve, faccessat, stat, sys_reboot)
+          def inject_hook(filepath, marker, decl, target_pattern, replacement):
+              if not os.path.exists(filepath):
+                  return
+              with open(filepath, "r") as f:
+                  src = f.read()
+              if marker in src:
+                  return
+              new_src, count = re.subn(target_pattern, decl + "\n" + replacement, src, count=1, flags=re.MULTILINE)
+              if count > 0:
+                  with open(filepath, "w") as f:
+                      f.write(new_src)
+
+          inject_hook(
+              "fs/exec.c",
+              "ksu_handle_execveat",
+              "#ifdef CONFIG_KSU\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n#endif",
+              r"(static int do_execveat_common\s*\([^)]*\)\s*\{)",
+              r"\1\n#ifdef CONFIG_KSU\n\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n#endif"
+          )
+
+          inject_hook(
+              "fs/open.c",
+              "ksu_handle_faccessat",
+              "#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif",
+              r"(SYSCALL_DEFINE3\s*\(\s*faccessat\s*,[^)]*\)\s*\{)",
+              r"\1\n#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif"
+          )
+
+          inject_hook(
+              "fs/stat.c",
+              "ksu_handle_stat",
+              "#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif",
+              r"(int vfs_fstatat\s*\([^)]*\)\s*\{)",
+              r"\1\n#ifdef CONFIG_KSU\n\tksu_handle_stat(&dfd, &filename, &flag);\n#endif"
+          )
+
+          inject_hook(
+              "kernel/reboot.c",
+              "ksu_handle_sys_reboot",
+              "#ifdef CONFIG_KSU\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif",
+              r"(SYSCALL_DEFINE4\s*\(\s*reboot\s*,[^)]*\)\s*\{)",
+              r"\1\n#ifdef CONFIG_KSU\n\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n#endif"
+          )
           EOF
 
       - name: Configure Defconfig & Kernel Name
@@ -188,12 +233,16 @@ jobs:
           sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-${{ inputs.kernel-name }}"/' "$DEFCONFIG" || echo 'CONFIG_LOCALVERSION="-${{ inputs.kernel-name }}"' >> "$DEFCONFIG"
 
           if [ "${{ inputs.kernelsu }}" == "ksu" ]; then
+            sed -i 's/^CONFIG_KSU_HOOKLESS=y/# CONFIG_KSU_HOOKLESS is not set/g' "$DEFCONFIG"
+            sed -i 's/^CONFIG_KSU_WITH_KPROBES=y/# CONFIG_KSU_WITH_KPROBES is not set/g' "$DEFCONFIG"
             grep -q "^CONFIG_KSU=" "$DEFCONFIG" || echo "CONFIG_KSU=y" >> "$DEFCONFIG"
+            grep -q "^CONFIG_KSU_MANUAL_HOOK=" "$DEFCONFIG" || echo "CONFIG_KSU_MANUAL_HOOK=y" >> "$DEFCONFIG"
+            echo "# CONFIG_KSU_HOOKLESS is not set" >> "$DEFCONFIG"
+            echo "# CONFIG_KSU_WITH_KPROBES is not set" >> "$DEFCONFIG"
           else
             sed -i 's/^CONFIG_KSU=y/# CONFIG_KSU is not set/g' "$DEFCONFIG"
           fi
 
-          # Nonaktifkan LTO agar linker ld.bfd tidak mencari plugin LLVMgold.so
           sed -i 's/CONFIG_LTO_CLANG=y/# CONFIG_LTO_CLANG is not set/g' "$DEFCONFIG"
           sed -i 's/CONFIG_LTO=y/# CONFIG_LTO is not set/g' "$DEFCONFIG"
           sed -i 's/CONFIG_THINLTO=y/# CONFIG_THINLTO is not set/g' "$DEFCONFIG"
@@ -229,7 +278,7 @@ jobs:
             sed -i "s/kernel.string=.*/kernel.string=${{ inputs.kernel-name }} (${{ env.KERNEL_VER }}) - Kernel for Platina/" anykernel.sh
           fi
 
-          ZIP_NAME="${{ inputs.kernel-name }}-platina-${{ env.KERNEL_VER }}-${{ inputs.kernel-branch }}-KSU-Clang13-$(date +%Y%m%d-%H%M).zip"
+          ZIP_NAME="${{ inputs.kernel-name }}-platina-${{ env.KERNEL_VER }}-${{ inputs.kernel-branch }}-ManualKSU-Clang13-$(date +%Y%m%d-%H%M).zip"
           zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
 
