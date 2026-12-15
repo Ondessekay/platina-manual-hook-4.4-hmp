@@ -316,7 +316,6 @@ extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void 
           grep -q "^CONFIG_OVERLAY_FS=" "$DEFCONFIG" || echo "CONFIG_OVERLAY_FS=y" >> "$DEFCONFIG"
 
           # Tweak 1: Gaming & Stabilitas Ping (TCP BBR + FQ + FQ_CODEL + CPU Input Boost)
-          # Pastikan dependency net/ipv4/tcp_bbr.c (CONFIG_NET_SCH_FQ) aktif agar BBR tidak di-drop oleh olddefconfig
           sed -i 's/# CONFIG_NET_SCH_FQ is not set/CONFIG_NET_SCH_FQ=y/g' "$DEFCONFIG"
           grep -q "^CONFIG_NET_SCH_FQ=" "$DEFCONFIG" || echo "CONFIG_NET_SCH_FQ=y" >> "$DEFCONFIG"
 
@@ -326,7 +325,6 @@ extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void 
           sed -i 's/# CONFIG_TCP_CONG_BBR is not set/CONFIG_TCP_CONG_BBR=y/g' "$DEFCONFIG"
           grep -q "^CONFIG_TCP_CONG_BBR=" "$DEFCONFIG" || echo "CONFIG_TCP_CONG_BBR=y" >> "$DEFCONFIG"
 
-          # Matikan pilihan default TCP congestion lama agar tidak bentrok dengan DEFAULT_BBR
           sed -i 's/^CONFIG_DEFAULT_WESTWOOD=y/# CONFIG_DEFAULT_WESTWOOD is not set/g' "$DEFCONFIG"
           sed -i 's/^CONFIG_DEFAULT_CUBIC=y/# CONFIG_DEFAULT_CUBIC is not set/g' "$DEFCONFIG"
           sed -i 's/^CONFIG_DEFAULT_RENO=y/# CONFIG_DEFAULT_RENO is not set/g' "$DEFCONFIG"
