@@ -1,0 +1,293 @@
+name: Build Kernel Platina Acrux (Manual Hook + OverlayFS Enabled)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel-url:
+        description: 'Repository URL kernel'
+        required: true
+        default: 'https://github.com/jagogardiner/kernel_xiaomi_acrux.git'
+      kernel-branch:
+        description: 'Branch kernel (ten)'
+        required: true
+        default: 'ten'
+      kernel-config:
+        description: 'Defconfig file'
+        required: true
+        default: 'platina_defconfig'
+      kernel-name:
+        description: 'Nama custom kernel (LOCALVERSION)'
+        required: true
+        default: 'Empty+'
+      aosp-clang:
+        description: 'Versi AOSP Clang (13 / 20)'
+        required: true
+        default: '13'
+      kernelsu:
+        description: 'Opsi KernelSU (ksu / false)'
+        required: true
+        default: 'ksu'
+
+jobs:
+  build-kernel:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libncurses5-dev libssl-dev libxml2-utils lzop python3 wget zip unzip
+
+      - name: Clone Kernel Source & Detect Version
+        run: |
+          git clone --depth=1 -b "${{ inputs.kernel-branch }}" "${{ inputs.kernel-url }}" kernel-dir
+          cd kernel-dir
+          VERSION=$(grep -E '^VERSION =' Makefile | awk '{print $3}')
+          PATCHLEVEL=$(grep -E '^PATCHLEVEL =' Makefile | awk '{print $3}')
+          SUBLEVEL=$(grep -E '^SUBLEVEL =' Makefile | awk '{print $3}')
+          KERNEL_VER="${VERSION}.${PATCHLEVEL}.${SUBLEVEL}"
+          echo "Detected Kernel Version: $KERNEL_VER"
+          echo "KERNEL_VER=$KERNEL_VER" >> $GITHUB_ENV
+
+      - name: Setup Toolchains (AOSP Clang 13 + GCC 4.9)
+        run: |
+          mkdir -p toolchain/gcc-64 toolchain/gcc-32
+          if [ "${{ inputs.aosp-clang }}" == "20" ]; then
+            mkdir -p toolchain/clang
+            curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o aosp-clang.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r547379.tar.gz"
+            tar -xzf aosp-clang.tar.gz -C toolchain/clang
+            rm -f aosp-clang.tar.gz
+          else
+            git clone --depth=1 -b lineage-20.0 https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b toolchain/clang
+          fi
+
+          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 toolchain/gcc-64
+          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 toolchain/gcc-32
+
+      - name: Setup KernelSU & Manual Hooks (v3 Scope-Minimized)
+        run: |
+          cd kernel-dir
+          rm -rf KernelSU drivers/kernelsu
+          if [ "${{ inputs.kernelsu }}" == "ksu" ]; then
+            curl -LSs "https://raw.githubusercontent.com/FirmanBell/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
+          fi
+
+          if [ -f include/linux/bpf.h ] && ! grep -q "linux/err.h" include/linux/bpf.h; then
+            sed -i '1i #include <linux/err.h>' include/linux/bpf.h
+          fi
+
+          find . -name "Makefile*" -exec sed -i 's/-Werror=declaration-after-statement//g; s/-Wdeclaration-after-statement//g' {} +
+
+          python3 - << 'EOF'
+          import os, re
+
+          # 1. Patch kallsyms_common.h jika masih memakai kallsyms_lookup_batched
+          kc_path = "drivers/kernelsu/downstream/kallsyms_common.h"
+          if os.path.exists(kc_path):
+              with open(kc_path, "r") as f:
+                  kc = f.read()
+              idx = kc.find("static int kallsyms_lookup_batched(")
+              if idx != -1:
+                  brace_start = kc.find("{", idx)
+                  if brace_start != -1:
+                      depth = 0
+                      end_idx = brace_start
+                      for i in range(brace_start, len(kc)):
+                          if kc[i] == "{":
+                              depth += 1
+                          elif kc[i] == "}":
+                              depth -= 1
+                              if depth == 0:
+                                  end_idx = i + 1
+                                  break
+                      new_func = (
+                          "static int kallsyms_lookup_batched(const char *const *names, unsigned long *addrs, u32 count)\n"
+                          "{\n"
+                          "    u32 i;\n"
+                          "    for (i = 0; i < count; i++) {\n"
+                          "        if (names[i])\n"
+                          "            addrs[i] = kallsyms_lookup_name(names[i]);\n"
+                          "        else\n"
+                          "            addrs[i] = 0;\n"
+                          "    }\n"
+                          "    return 0;\n"
+                          "}\n"
+                      )
+                      kc = "#include <linux/kallsyms.h>\n" + kc[:idx] + new_func + kc[end_idx:]
+                      with open(kc_path, "w") as f:
+                          f.write(kc)
+
+          # 2. Kosongkan symbol_resolver.c jika ada
+          sym_path = "drivers/kernelsu/infra/symbol_resolver.c"
+          if os.path.exists(sym_path):
+              with open(sym_path, "w") as f:
+                  f.write("/* handled in downstream/kallsyms_common.h */\n")
+
+          # 3. Backport path_umount() di fs/namespace.c hanya jika belum ada
+          ns_path = "fs/namespace.c"
+          if os.path.exists(ns_path):
+              with open(ns_path, "r") as f:
+                  content = f.read()
+              if "int path_umount(" not in content:
+                  backport = (
+                      "\nstatic int can_umount(const struct path *path, int flags)\n"
+                      "{\n"
+                      "    struct mount *mnt = real_mount(path->mnt);\n"
+                      "    if (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW))\n"
+                      "        return -EINVAL;\n"
+                      "    if (!may_mount())\n"
+                      "        return -EPERM;\n"
+                      "    if (path->dentry != path->mnt->mnt_root)\n"
+                      "        return -EINVAL;\n"
+                      "    if (!check_mnt(mnt))\n"
+                      "        return -EINVAL;\n"
+                      "    if (mnt->mnt.mnt_flags & MNT_LOCKED)\n"
+                      "        return -EINVAL;\n"
+                      "    if (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))\n"
+                      "        return -EPERM;\n"
+                      "    return 0;\n"
+                      "}\n\n"
+                      "int path_umount(struct path *path, int flags)\n"
+                      "{\n"
+                      "    struct mount *mnt = real_mount(path->mnt);\n"
+                      "    int ret;\n"
+                      "    ret = can_umount(path, flags);\n"
+                      "    if (!ret)\n"
+                      "        ret = do_umount(mnt, flags);\n"
+                      "    dput(path->dentry);\n"
+                      "    mntput_no_expire(mnt);\n"
+                      "    return ret;\n"
+                      "}\n"
+                  )
+                  with open(ns_path, "w") as f:
+                      f.write(content + backport)
+
+          # 4. Patch CFQ I/O scheduler untuk HMP hanya jika task_is_booster masih ada
+          cfq_path = "block/cfq-iosched.c"
+          if os.path.exists(cfq_path):
+              with open(cfq_path, "r") as f:
+                  cfq = f.read()
+              if "task_is_booster(current)" in cfq and "CONFIG_SCHED_WALT" not in cfq:
+                  cfq = cfq.replace(
+                      "if (task_is_booster(current))",
+                      "#ifdef CONFIG_SCHED_WALT\n\tif (task_is_booster(current))\n#else\n\tif (0)\n#endif"
+                  )
+                  with open(cfq_path, "w") as f:
+                      f.write(cfq)
+
+          # 5. Inject Manual Hooks v3 (Scope-Minimized: execve, faccessat, stat, sys_reboot)
+          def inject_hook(filepath, marker, decl, target_pattern, replacement):
+              if not os.path.exists(filepath):
+                  return
+              with open(filepath, "r") as f:
+                  src = f.read()
+              if marker in src:
+                  return
+              new_src, count = re.subn(target_pattern, decl + "\n" + replacement, src, count=1, flags=re.MULTILINE)
+              if count > 0:
+                  with open(filepath, "w") as f:
+                      f.write(new_src)
+
+          inject_hook(
+              "fs/exec.c",
+              "ksu_handle_execveat",
+              "#ifdef CONFIG_KSU\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n#endif",
+              r"(static int do_execveat_common\s*\([^)]*\)\s*\{)",
+              r"\1\n#ifdef CONFIG_KSU\n\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n#endif"
+          )
+
+          inject_hook(
+              "fs/open.c",
+              "ksu_handle_faccessat",
+              "#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif",
+              r"(SYSCALL_DEFINE3\s*\(\s*faccessat\s*,[^)]*\)\s*\{)",
+              r"\1\n#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif"
+          )
+
+          inject_hook(
+              "fs/stat.c",
+              "ksu_handle_stat",
+              "#ifdef CONFIG_KSU\nextern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n#endif",
+              r"(int vfs_fstatat\s*\([^)]*\)\s*\{)",
+              r"\1\n#ifdef CONFIG_KSU\n\tksu_handle_stat(&dfd, &filename, &flag);\n#endif"
+          )
+
+          inject_hook(
+              "kernel/reboot.c",
+              "ksu_handle_sys_reboot",
+              "#ifdef CONFIG_KSU\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif",
+              r"(SYSCALL_DEFINE4\s*\(\s*reboot\s*,[^)]*\)\s*\{)",
+              r"\1\n#ifdef CONFIG_KSU\n\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n#endif"
+          )
+          EOF
+
+      - name: Configure Defconfig & Kernel Name
+        run: |
+          cd kernel-dir
+          DEFCONFIG="arch/arm64/configs/${{ inputs.kernel-config }}"
+          sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-${{ inputs.kernel-name }}"/' "$DEFCONFIG" || echo 'CONFIG_LOCALVERSION="-${{ inputs.kernel-name }}"' >> "$DEFCONFIG"
+
+          if [ "${{ inputs.kernelsu }}" == "ksu" ]; then
+            sed -i 's/^CONFIG_KSU_HOOKLESS=y/# CONFIG_KSU_HOOKLESS is not set/g' "$DEFCONFIG"
+            sed -i 's/^CONFIG_KSU_WITH_KPROBES=y/# CONFIG_KSU_WITH_KPROBES is not set/g' "$DEFCONFIG"
+            grep -q "^CONFIG_KSU=" "$DEFCONFIG" || echo "CONFIG_KSU=y" >> "$DEFCONFIG"
+            grep -q "^CONFIG_KSU_MANUAL_HOOK=" "$DEFCONFIG" || echo "CONFIG_KSU_MANUAL_HOOK=y" >> "$DEFCONFIG"
+            echo "# CONFIG_KSU_HOOKLESS is not set" >> "$DEFCONFIG"
+            echo "# CONFIG_KSU_WITH_KPROBES is not set" >> "$DEFCONFIG"
+          else
+            sed -i 's/^CONFIG_KSU=y/# CONFIG_KSU is not set/g' "$DEFCONFIG"
+          fi
+
+          # Aktifkan dukungan OverlayFS di kernel untuk modul mountify / OverlayFS
+          sed -i 's/# CONFIG_OVERLAY_FS is not set/CONFIG_OVERLAY_FS=y/g' "$DEFCONFIG"
+          grep -q "^CONFIG_OVERLAY_FS=" "$DEFCONFIG" || echo "CONFIG_OVERLAY_FS=y" >> "$DEFCONFIG"
+
+          sed -i 's/CONFIG_LTO_CLANG=y/# CONFIG_LTO_CLANG is not set/g' "$DEFCONFIG"
+          sed -i 's/CONFIG_LTO=y/# CONFIG_LTO is not set/g' "$DEFCONFIG"
+          sed -i 's/CONFIG_THINLTO=y/# CONFIG_THINLTO is not set/g' "$DEFCONFIG"
+
+      - name: Compile Kernel (AOSP Clang 13 + GCC 4.9)
+        run: |
+          export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$GITHUB_WORKSPACE/toolchain/gcc-64/bin:$GITHUB_WORKSPACE/toolchain/gcc-32/bin:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export KBUILD_BUILD_USER="dark"
+          export KBUILD_BUILD_HOST="side"
+
+          cd kernel-dir
+          make -j$(nproc --all) O=../out ARCH=arm64 "${{ inputs.kernel-config }}"
+          make -j$(nproc --all) O=../out ARCH=arm64 CC="clang -Wno-declaration-after-statement" CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-androideabi- LD=aarch64-linux-android-ld.bfd all
+
+      - name: Package AnyKernel3
+        run: |
+          git clone --depth=1 "https://github.com/FirmanBell/AnyKernel3.git" AnyKernel3
+          if [ -f out/arch/arm64/boot/Image.gz-dtb ]; then
+            cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
+          elif [ -f out/arch/arm64/boot/Image.gz ]; then
+            cp out/arch/arm64/boot/Image.gz AnyKernel3/
+          elif [ -f out/arch/arm64/boot/Image ]; then
+            cp out/arch/arm64/boot/Image AnyKernel3/
+          else
+            echo "Kernel Image tidak ditemukan!"
+            exit 1
+          fi
+
+          cd AnyKernel3
+          if [ -f anykernel.sh ]; then
+            sed -i "s/kernel.string=.*/kernel.string=${{ inputs.kernel-name }} (${{ env.KERNEL_VER }}) - Kernel for Platina/" anykernel.sh
+          fi
+
+          ZIP_NAME="${{ inputs.kernel-name }}-platina-${{ env.KERNEL_VER }}-${{ inputs.kernel-branch }}-ManualKSU-OverlayFS-Clang13-$(date +%Y%m%d-%H%M).zip"
+          zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
+          echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: ${{ env.ZIP_NAME }}
