@@ -1,0 +1,247 @@
+name: Build Kernel Platina 4.4 HMP (Manual KSU + TCP BBR + Gaming & Battery Tweaks)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel-url:
+        description: 'Repository URL kernel'
+        required: true
+        default: 'https://github.com/FirmanBell/kernel_xiaomi_platina.git'
+      kernel-branch:
+        description: 'Branch kernel (hmp-290 / hmp-bump / hmp)'
+        required: true
+        default: 'hmp-290'
+      kernel-config:
+        description: 'Defconfig file'
+        required: true
+        default: 'platina_defconfig'
+      kernel-name:
+        description: 'Nama custom kernel (LOCALVERSION)'
+        required: true
+        default: 'LocalEmpty'
+      aosp-clang:
+        description: 'Versi AOSP Clang (13 / 20)'
+        required: true
+        default: '13'
+      kernelsu:
+        description: 'Opsi KernelSU (ksu / false)'
+        required: true
+        default: 'ksu'
+
+jobs:
+  build-kernel:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libncurses5-dev libssl-dev libxml2-utils lzop python3 wget zip unzip
+
+      - name: Clone Kernel Source & Detect Version
+        run: |
+          git clone --depth=1 -b "${{ inputs.kernel-branch }}" "${{ inputs.kernel-url }}" kernel-dir
+          cd kernel-dir
+          VERSION=$(grep -E '^VERSION =' Makefile | awk '{print $3}')
+          PATCHLEVEL=$(grep -E '^PATCHLEVEL =' Makefile | awk '{print $3}')
+          SUBLEVEL=$(grep -E '^SUBLEVEL =' Makefile | awk '{print $3}')
+          KERNEL_VER="${VERSION}.${PATCHLEVEL}.${SUBLEVEL}"
+          echo "Detected Kernel Version: $KERNEL_VER"
+          echo "KERNEL_VER=$KERNEL_VER" >> $GITHUB_ENV
+
+      - name: Setup Toolchains (AOSP Clang + GCC 4.9)
+        run: |
+          mkdir -p toolchain/gcc-64 toolchain/gcc-32
+          if [ "${{ inputs.aosp-clang }}" == "20" ]; then
+            mkdir -p toolchain/clang
+            curl -fL --retry 5 --retry-delay 5 --retry-all-errors -o aosp-clang.tar.gz "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r547379.tar.gz"
+            tar -xzf aosp-clang.tar.gz -C toolchain/clang
+            rm -f aosp-clang.tar.gz
+          else
+            git clone --depth=1 -b lineage-20.0 https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b toolchain/clang
+          fi
+
+          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 toolchain/gcc-64
+          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 toolchain/gcc-32
+
+      - name: Setup KernelSU & Manual Hooks
+        run: |
+          cd kernel-dir
+          rm -rf KernelSU drivers/kernelsu
+          if [ "${{ inputs.kernelsu }}" == "ksu" ]; then
+            curl -LSs "https://raw.githubusercontent.com/FirmanBell/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
+          fi
+
+          if [ -f include/linux/bpf.h ] && ! grep -q "linux/err.h" include/linux/bpf.h; then
+            sed -i '1i #include <linux/err.h>' include/linux/bpf.h
+          fi
+
+          find . -name "Makefile*" -exec sed -i 's/-Werror=declaration-after-statement//g; s/-Wdeclaration-after-statement//g' {} +
+
+          python3 -c 'import os; p="drivers/kernelsu/downstream/kallsyms_common.h"; exec("s=open(p).read(); idx=s.find("static int kallsyms_lookup_batched("); st=s.find("{",idx); d=0; end=st
+for i in range(st,len(s)):
+ if s[i]=="{": d+=1
+ elif s[i]=="}":
+  d-=1
+  if d==0: end=i+1; break
+nf="static int kallsyms_lookup_batched(const char *const *names, unsigned long *addrs, u32 count)\n{\n u32 i;\n for (i=0;i<count;i++) addrs[i]=names[i]?kallsyms_lookup_name(names[i]):0;\n return 0;\n}\n"
+open(p,"w").write("#include <linux/kallsyms.h>\n"+s[:idx]+nf+s[end:])") if os.path.exists(p) and "static int kallsyms_lookup_batched(" in open(p).read() else None'
+
+          python3 -c 'import os; p="drivers/kernelsu/infra/symbol_resolver.c"; open(p,"w").write("/* handled */
+") if os.path.exists(p) else None'
+
+          python3 -c 'import os; p="fs/namespace.c"; bp="
+static int can_umount(const struct path *path, int flags)
+{
+ struct mount *mnt = real_mount(path->mnt);
+ if (flags & ~(MNT_FORCE | MNT_DETACH | MNT_EXPIRE | UMOUNT_NOFOLLOW)) return -EINVAL;
+ if (!may_mount()) return -EPERM;
+ if (path->dentry != path->mnt->mnt_root) return -EINVAL;
+ if (!check_mnt(mnt)) return -EINVAL;
+ if (mnt->mnt.mnt_flags & MNT_LOCKED) return -EINVAL;
+ if (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN)) return -EPERM;
+ return 0;
+}
+int path_umount(struct path *path, int flags)
+{
+ struct mount *mnt = real_mount(path->mnt);
+ int ret = can_umount(path, flags);
+ if (!ret) ret = do_umount(mnt, flags);
+ dput(path->dentry);
+ mntput_no_expire(mnt);
+ return ret;
+}
+"; open(p,"a").write(bp) if os.path.exists(p) and "int path_umount(" not in open(p).read() else None'
+
+          python3 -c 'import os; p="block/cfq-iosched.c"; s=open(p).read() if os.path.exists(p) else ""; open(p,"w").write(s.replace("if (task_is_booster(current))","#ifdef CONFIG_SCHED_WALT
+ if (task_is_booster(current))
+#else
+ if (0)
+#endif")) if "task_is_booster(current)" in s and "CONFIG_SCHED_WALT" not in s else None'
+
+          python3 -c 'import os, re; p="fs/exec.c"; s=open(p).read() if os.path.exists(p) else ""; open(p,"w").write(re.sub(r"(static int do_execveat_common\s*\([^)]*\)\s*\{)", r"#ifdef CONFIG_KSU
+extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);
+#endif
+
+#ifdef CONFIG_KSU
+ ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
+#endif", s, count=1)) if s and "ksu_handle_execveat" not in s else None'
+
+          python3 -c 'import os, re; p="fs/open.c"; s=open(p).read() if os.path.exists(p) else ""; open(p,"w").write(re.sub(r"(SYSCALL_DEFINE3\s*\(\s*faccessat\s*,[^)]*\)\s*\{)", r"#ifdef CONFIG_KSU
+extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);
+#endif
+
+#ifdef CONFIG_KSU
+ ksu_handle_faccessat(&dfd, &filename, &mode, NULL);
+#endif", s, count=1)) if s and "ksu_handle_faccessat" not in s else None'
+
+          python3 -c 'import os, re; p="fs/stat.c"; s=open(p).read() if os.path.exists(p) else ""; open(p,"w").write(re.sub(r"(int vfs_fstatat\s*\([^)]*\)\s*\{)", r"#ifdef CONFIG_KSU
+extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);
+#endif
+
+#ifdef CONFIG_KSU
+ ksu_handle_stat(&dfd, &filename, &flag);
+#endif", s, count=1)) if s and "ksu_handle_stat" not in s else None'
+
+          python3 -c 'import os, re; p="kernel/reboot.c"; s=open(p).read() if os.path.exists(p) else ""; open(p,"w").write(re.sub(r"(SYSCALL_DEFINE4\s*\(\s*reboot\s*,[^)]*\)\s*\{)", r"#ifdef CONFIG_KSU
+extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);
+#endif
+
+#ifdef CONFIG_KSU
+ ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);
+#endif", s, count=1)) if s and "ksu_handle_sys_reboot" not in s else None'
+
+      - name: Configure Defconfig, KernelSU & Gaming/Battery Tweaks
+        run: |
+          cd kernel-dir
+          DEFCONFIG="arch/arm64/configs/${{ inputs.kernel-config }}"
+          sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-${{ inputs.kernel-name }}"/' "$DEFCONFIG" || echo 'CONFIG_LOCALVERSION="-${{ inputs.kernel-name }}"' >> "$DEFCONFIG"
+
+          if [ "${{ inputs.kernelsu }}" == "ksu" ]; then
+            sed -i 's/^CONFIG_KSU_HOOKLESS=y/# CONFIG_KSU_HOOKLESS is not set/g' "$DEFCONFIG"
+            sed -i 's/^CONFIG_KSU_WITH_KPROBES=y/# CONFIG_KSU_WITH_KPROBES is not set/g' "$DEFCONFIG"
+            grep -q "^CONFIG_KSU=" "$DEFCONFIG" || echo "CONFIG_KSU=y" >> "$DEFCONFIG"
+            grep -q "^CONFIG_KSU_MANUAL_HOOK=" "$DEFCONFIG" || echo "CONFIG_KSU_MANUAL_HOOK=y" >> "$DEFCONFIG"
+            echo "# CONFIG_KSU_HOOKLESS is not set" >> "$DEFCONFIG"
+            echo "# CONFIG_KSU_WITH_KPROBES is not set" >> "$DEFCONFIG"
+          else
+            sed -i 's/^CONFIG_KSU=y/# CONFIG_KSU is not set/g' "$DEFCONFIG"
+          fi
+
+          sed -i 's/# CONFIG_OVERLAY_FS is not set/CONFIG_OVERLAY_FS=y/g' "$DEFCONFIG"
+          grep -q "^CONFIG_OVERLAY_FS=" "$DEFCONFIG" || echo "CONFIG_OVERLAY_FS=y" >> "$DEFCONFIG"
+
+          sed -i 's/# CONFIG_NET_SCH_FQ is not set/CONFIG_NET_SCH_FQ=y/g' "$DEFCONFIG"
+          grep -q "^CONFIG_NET_SCH_FQ=" "$DEFCONFIG" || echo "CONFIG_NET_SCH_FQ=y" >> "$DEFCONFIG"
+
+          sed -i 's/# CONFIG_NET_SCH_FQ_CODEL is not set/CONFIG_NET_SCH_FQ_CODEL=y/g' "$DEFCONFIG"
+          grep -q "^CONFIG_NET_SCH_FQ_CODEL=" "$DEFCONFIG" || echo "CONFIG_NET_SCH_FQ_CODEL=y" >> "$DEFCONFIG"
+
+          sed -i 's/# CONFIG_TCP_CONG_BBR is not set/CONFIG_TCP_CONG_BBR=y/g' "$DEFCONFIG"
+          grep -q "^CONFIG_TCP_CONG_BBR=" "$DEFCONFIG" || echo "CONFIG_TCP_CONG_BBR=y" >> "$DEFCONFIG"
+
+          sed -i 's/^CONFIG_DEFAULT_WESTWOOD=y/# CONFIG_DEFAULT_WESTWOOD is not set/g' "$DEFCONFIG"
+          sed -i 's/^CONFIG_DEFAULT_CUBIC=y/# CONFIG_DEFAULT_CUBIC is not set/g' "$DEFCONFIG"
+          sed -i 's/^CONFIG_DEFAULT_RENO=y/# CONFIG_DEFAULT_RENO is not set/g' "$DEFCONFIG"
+
+          sed -i 's/# CONFIG_DEFAULT_BBR is not set/CONFIG_DEFAULT_BBR=y/g' "$DEFCONFIG"
+          grep -q "^CONFIG_DEFAULT_BBR=" "$DEFCONFIG" || echo "CONFIG_DEFAULT_BBR=y" >> "$DEFCONFIG"
+          sed -i 's/^CONFIG_DEFAULT_TCP_CONG=.*/CONFIG_DEFAULT_TCP_CONG="bbr"/g' "$DEFCONFIG"
+          grep -q "^CONFIG_DEFAULT_TCP_CONG=" "$DEFCONFIG" || echo 'CONFIG_DEFAULT_TCP_CONG="bbr"' >> "$DEFCONFIG"
+
+          sed -i 's/# CONFIG_CPU_BOOST is not set/CONFIG_CPU_BOOST=y/g' "$DEFCONFIG"
+          grep -q "^CONFIG_CPU_BOOST=" "$DEFCONFIG" || echo "CONFIG_CPU_BOOST=y" >> "$DEFCONFIG"
+
+          sed -i 's/# CONFIG_BOEFFLA_WL_BLOCKER is not set/CONFIG_BOEFFLA_WL_BLOCKER=y/g' "$DEFCONFIG"
+          grep -q "^CONFIG_BOEFFLA_WL_BLOCKER=" "$DEFCONFIG" || echo "CONFIG_BOEFFLA_WL_BLOCKER=y" >> "$DEFCONFIG"
+
+          sed -i 's/CONFIG_LTO_CLANG=y/# CONFIG_LTO_CLANG is not set/g' "$DEFCONFIG"
+          sed -i 's/CONFIG_LTO=y/# CONFIG_LTO is not set/g' "$DEFCONFIG"
+          sed -i 's/CONFIG_THINLTO=y/# CONFIG_THINLTO is not set/g' "$DEFCONFIG"
+
+      - name: Compile Kernel (AOSP Clang + GCC 4.9)
+        run: |
+          export PATH="$GITHUB_WORKSPACE/toolchain/clang/bin:$GITHUB_WORKSPACE/toolchain/gcc-64/bin:$GITHUB_WORKSPACE/toolchain/gcc-32/bin:$PATH"
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export KBUILD_BUILD_USER="dark"
+          export KBUILD_BUILD_HOST="side"
+
+          cd kernel-dir
+          make -j$(nproc --all) O=../out ARCH=arm64 "${{ inputs.kernel-config }}"
+          grep -E "CONFIG_TCP_CONG_BBR|CONFIG_DEFAULT_BBR|CONFIG_DEFAULT_TCP_CONG" ../out/.config || true
+          make -j$(nproc --all) O=../out ARCH=arm64 CC="clang -Wno-declaration-after-statement" CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-androideabi- LD=aarch64-linux-android-ld.bfd all
+
+      - name: Package AnyKernel3
+        run: |
+          git clone --depth=1 "https://github.com/FirmanBell/AnyKernel3.git" AnyKernel3
+          if [ -f out/arch/arm64/boot/Image.gz-dtb ]; then
+            cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
+          elif [ -f out/arch/arm64/boot/Image.gz ]; then
+            cp out/arch/arm64/boot/Image.gz AnyKernel3/
+          elif [ -f out/arch/arm64/boot/Image ]; then
+            cp out/arch/arm64/boot/Image AnyKernel3/
+          else
+            echo "Kernel Image tidak ditemukan!"
+            exit 1
+          fi
+
+          cd AnyKernel3
+          if [ -f anykernel.sh ]; then
+            sed -i "s/kernel.string=.*/kernel.string=${{ inputs.kernel-name }} (${{ env.KERNEL_VER }}) - Gaming & Battery Edition/" anykernel.sh
+          fi
+
+          ZIP_NAME="${{ inputs.kernel-name }}-platina-${{ env.KERNEL_VER }}-${{ inputs.kernel-branch }}-KSU-Tweaked-$(date +%Y%m%d-%H%M).zip"
+          zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
+          echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: ${{ env.ZIP_NAME }}
